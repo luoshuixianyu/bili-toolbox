@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>字幕模块测试页 · 通用 track</title>
+    <style>
+      body {
+        font: 14px/1.6 "Segoe UI", "Microsoft YaHei", sans-serif;
+        max-width: 760px;
+        margin: 40px auto;
+        padding: 0 20px;
+        background: #0f1117;
+        color: #e7ebf2;
+      }
+      h1 { font-size: 20px; }
+      .hint { color: #8b94a7; }
+      audio { width: 100%; margin: 16px 0; }
+      #live {
+        min-height: 60px;
+        margin-top: 16px;
+        padding: 14px;
+        border: 1px solid rgba(255,255,255,.1);
+        border-radius: 10px;
+        background: #171a22;
+        font-size: 20px;
+      }
+      code { background: #1e222c; padding: 1px 5px; border-radius: 4px; }
+      ol { color: #b9c1d0; }
+    </style>
+  </head>
+  <body>
+    <h1>字幕模块 · 通用 TextTrack 测试页</h1>
+    <p class="hint">
+      这个页面没有视频源，用 Web Audio 生成 30 秒静音音轨，并通过
+      <code>audio.addTextTrack()</code> 动态添加一条中文字幕轨。用来验证「通用 &lt;track&gt; 适配器 + 播放时钟」。
+    </p>
+
+    <h3>使用步骤</h3>
+    <ol>
+      <li>保持 <code>bili-toolbox</code> 的扩展已加载。</li>
+      <li>点击下方「播放」。</li>
+      <li>打开扩展的侧栏（点击工具栏图标），点「在此站点启用」，授予 <code>127.0.0.1</code> 权限。</li>
+      <li>侧栏应出现字幕轨道与字幕列表；当前行随播放推进。可打开悬浮窗查看。</li>
+    </ol>
+
+    <audio id="media" controls></audio>
+    <button id="play">播放 / 暂停</button>
+    <div id="live">等待播放…</div>
+
+    <script>
+      const audio = document.getElementById('media');
+      const live = document.getElementById('live');
+
+      // 30 秒静音 WAV（44.1k / 单声道 / 16bit）
+      function makeSilentWav(seconds) {
+        const rate = 44100;
+        const samples = rate * seconds;
+        const buffer = new ArrayBuffer(44 + samples * 2);
+        const view = new DataView(buffer);
+        const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+        writeStr(0, 'RIFF');
+        view.setUint32(4, 36 + samples * 2, true);
+        writeStr(8, 'WAVE');
+        writeStr(12, 'fmt ');
+        view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true);
+        view.setUint16(22, 1, true);
+        view.setUint32(24, rate, true);
+        view.setUint32(28, rate * 2, true);
+        view.setUint16(32, 2, true);
+        view.setUint16(34, 16, true);
+        writeStr(36, 'data');
+        view.setUint32(40, samples * 2, true);
+        return new Blob([buffer], { type: 'audio/wav' });
+      }
+
+      audio.src = URL.createObjectURL(makeSilentWav(30));
+
+      const track = audio.addTextTrack('subtitles', '测试中文字幕', 'zh');
+      track.mode = 'hidden';
+      const cues = [
+        [0, 3, '第一句：字幕模块已经连上播放时钟'],
+        [3, 6.5, '第二句：通用适配器直接读取 TextTrack 的 cue'],
+        [6.5, 10, '第三句：拖动进度条后再看这里'],
+        [10, 14, '第四句：悬浮窗会同步显示'],
+        [14, 18, '第五句：歌词可以带翻译（下一行）'],
+        [18, 22, '第六句：中文歌词测试'],
+        [22, 26, '第七句：接近结尾'],
+        [26, 30, '第八句：测试结束'],
+      ];
+      for (const [from, to, text] of cues) {
+        const cue = new VTTCue(from, to, text);
+        track.addCue(cue);
+      }
+
+      document.getElementById('play').addEventListener('click', () => {
+        if (audio.paused) void audio.play();
+        else audio.pause();
+      });
+
+      const tick = () => {
+        const t = audio.currentTime;
+        const hit = cues.find(([from, to]) => t >= from && t <= to);
+        live.textContent = `${t.toFixed(1)}s · ${hit ? hit[2] : '（句间空档）'}`;
+        requestAnimationFrame(tick);
+      };
+      tick();
+    </script>
+  </body>
+</html>

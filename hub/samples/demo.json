@@ -1,0 +1,31 @@
+{
+  "videoId": "DEMO:bilibili-lyrics-bridge",
+  "bvid": "BV1ztH96uEt9",
+  "cid": 42569108162,
+  "lang": "ai-zh",
+  "langDoc": "中文",
+  "ai": true,
+  "source": "bilibili:x/player/v2 (demo sample)",
+  "title": "演示字幕 · Bridge Smoke Test",
+  "artist": "Bilibili Lyrics Bridge",
+  "durationMs": 42000,
+  "languages": [
+    { "lan": "ai-zh", "lan_doc": "中文", "ai": true, "source": "x/player/v2" },
+    { "lan": "en-US", "lan_doc": "English", "ai": false, "source": "x/player/v2 (hypothetical)" }
+  ],
+  "body": [
+    { "sid": 1,  "from": 0.50,  "to": 3.20,  "content": "字幕桥接已启动" },
+    { "sid": 2,  "from": 3.40,  "to": 6.10,  "content": "从 B 站页面读取字幕列表" },
+    { "sid": 3,  "from": 6.30,  "to": 9.00,  "content": "选中一条语言，拉取整段 JSON" },
+    { "sid": 4,  "from": 9.20,  "to": 12.00, "content": "播放时钟由 video.currentTime 驱动" },
+    { "sid": 5,  "from": 12.20, "to": 15.00, "content": "网关按时间轴二分当前行" },
+    { "sid": 6,  "from": 15.20, "to": 18.00, "content": "悬浮窗通过 SSE 实时刷新" },
+    { "sid": 7,  "from": 18.20, "to": 21.00, "content": "LRC 推送给 Folia Stage API" },
+    { "sid": 8,  "from": 21.20, "to": 24.00, "content": "暂停与拖动用 lyrics/clock 纠偏" },
+    { "sid": 9,  "from": 24.20, "to": 27.00, "content": "v1/lyric 只读快照供 lia.lines 使用" },
+    { "sid": 10, "from": 27.20, "to": 30.00, "content": "翻译轨预留 tLrcContent 字段" },
+    { "sid": 11, "from": 30.20, "to": 33.00, "content": "适配层可替换，不动采集端" },
+    { "sid": 12, "from": 33.20, "to": 36.00, "content": "演示循环，按 Ctrl+C 退出" },
+    { "sid": 13, "from": 36.20, "to": 40.00, "content": "Sai qui / 你知否" }
+  ]
+}

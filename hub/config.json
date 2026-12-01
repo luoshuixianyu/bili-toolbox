@@ -1,0 +1,49 @@
+{
+  "gateway": {
+    "host": "127.0.0.1",
+    "port": 17860
+  },
+  "subtitle": {
+    "langPriority": ["zh-CN", "ai-zh", "zh-Hans", "zh", "en-US", "en"],
+    "preferHuman": false,
+    "defaultTitle": "Bilibili",
+    "defaultArtist": "Bilibili"
+  },
+  "clock": {
+    "folioSyncIntervalMs": 3000,
+    "staleAfterMs": 10000
+  },
+  "adapters": {
+    "console": {
+      "enabled": true
+    },
+    "nowPlaying": {
+      "enabled": true,
+      "host": "127.0.0.1",
+      "port": 9863,
+      "progressIntervalMs": 1000
+    },
+    "foliaStage": {
+      "enabled": false,
+      "autoDiscover": true,
+      "connectionFile": null,
+      "baseUrl": "http://127.0.0.1:32107",
+      "token": null,
+      "clockIntervalMs": 3000,
+      "clearOnEnd": true,
+      "requestTimeoutMs": 2500
+    },
+    "webhook": {
+      "enabled": false,
+      "url": "",
+      "headers": {}
+    }
+  },
+  "translation": {
+    "enabled": false,
+    "mode": "second-subtitle",
+    "targetLang": null,
+    "adapter": null,
+    "note": "v1 未实现。Folia Stage 的 local lyricSource 原生支持 tLrcContent；见 README「翻译」章节。"
+  }
+}

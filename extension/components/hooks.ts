@@ -1,0 +1,237 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { BridgeSettings, ContentStatus, LineView } from '../lib/messaging/protocol';
+import { DEFAULT_SETTINGS } from '../lib/messaging/protocol';
+
+// ---------------------------------------------------------------- 原生 storage
+
+type StorageDef<T> = { key: string; fallback: T };
+
+export function defineStorage<T>(key: string, fallback: T): StorageDef<T> {
+  return { key, fallback };
+}
+
+export const bridgeSettings = defineStorage<BridgeSettings>('bridge-settings', DEFAULT_SETTINGS);
+
+export type OverlayTheme = 'dark' | 'light';
+export const overlayTheme = defineStorage<OverlayTheme>('overlay-theme', 'dark');
+
+async function storageGet<T>(def: StorageDef<T>): Promise<T> {
+  const out = await chrome.storage.local.get(def.key);
+  const v = out[def.key];
+  if (v === undefined || v === null) return def.fallback;
+  return typeof def.fallback === 'object' && def.fallback !== null ? { ...def.fallback, ...v } : (v as T);
+}
+
+async function storageSet<T>(def: StorageDef<T>, value: T): Promise<void> {
+  await chrome.storage.local.set({ [def.key]: value });
+}
+
+export function useStorage<T>(def: StorageDef<T>) {
+  const [value, setValue] = useState<T>(def.fallback);
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void storageGet(def).then((v) => {
+      if (alive) {
+        setValue(v);
+        setLoaded(true);
+      }
+    });
+    const listener = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area === 'local' && changes[def.key]) void storageGet(def).then(setValue);
+    };
+    chrome.storage.onChanged.addListener(listener);
+    return () => {
+      alive = false;
+      chrome.storage.onChanged.removeListener(listener);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [def.key]);
+  const update = useCallback(
+    (next: T | ((prev: T) => T)) => {
+      setValue((prev) => {
+        const v = typeof next === 'function' ? (next as (p: T) => T)(prev) : next;
+        void storageSet(def, v);
+        return v;
+      });
+    },
+    [def.key],
+  );
+  return [value, update, loaded] as const;
+}
+
+export function useSettings() {
+  const [settings, update, loaded] = useStorage(bridgeSettings);
+  return { settings, update, loaded };
+}
+
+// ---------------------------------------------------------------- 当前标签页
+
+export function useActiveTab(): number | null {
+  const [tabId, setTabId] = useState<number | null>(null);
+  useEffect(() => {
+    const sync = () => {
+      void chrome.tabs.query({ active: true, lastFocusedWindow: true }).then((tabs) => setTabId(tabs[0]?.id ?? null));
+    };
+    sync();
+    const onActivated = () => sync();
+    chrome.tabs.onActivated.addListener(onActivated);
+    chrome.tabs.onUpdated.addListener(onActivated);
+    return () => {
+      chrome.tabs.onActivated.removeListener(onActivated);
+      chrome.tabs.onUpdated.removeListener(onActivated);
+    };
+  }, []);
+  return tabId;
+}
+
+// ---------------------------------------------------------------- 桥接状态轮询
+
+interface StateReplyOk {
+  ok: true;
+  status: ContentStatus | null;
+  lines: LineView[] | null;
+  activeLine: number;
+  url: string;
+}
+interface StateReplyErr {
+  ok: false;
+  reason: string;
+}
+
+export interface BridgeView {
+  tabId: number;
+  status: ContentStatus | null;
+  lines: LineView[] | null;
+  activeLine: number;
+  url: string;
+}
+
+type QueryOutcome = 'ok' | 'no-status' | 'dead';
+
+/** 与 content script / manifest 的 matches 对齐，用于判断能否安全 reload 自愈 */
+function isDeclaredVideoPage(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (u.hostname === 'www.bilibili.com') {
+      return /^\/(video|bangumi\/play|list\/watchlater)/.test(u.pathname);
+    }
+    if (/(^|\.)youtube\.com$/.test(u.hostname)) {
+      return u.pathname === '/watch' || u.pathname.startsWith('/shorts/');
+    }
+    if (u.hostname === 'youtu.be') return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function useBridgeView(tabId: number | null) {
+  const [view, setView] = useState<BridgeView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const healing = useRef(false);
+
+  const query = useCallback(async (): Promise<QueryOutcome> => {
+    if (tabId === null || tabId < 0) {
+      setError('请切换到视频标签页');
+      return 'dead';
+    }
+    try {
+      const reply = (await chrome.tabs.sendMessage(tabId, { type: 'get-state', tabId })) as StateReplyOk | StateReplyErr | undefined;
+      if (reply?.ok) {
+        setView({ tabId, status: reply.status, lines: reply.lines, activeLine: reply.activeLine, url: reply.url });
+        setError(null);
+        return reply.status ? 'ok' : 'no-status';
+      }
+      setView({ tabId, status: null, lines: null, activeLine: -1, url: '' });
+      setError(reply?.reason ?? '内容脚本未响应');
+      return 'dead';
+    } catch {
+      setView({ tabId, status: null, lines: null, activeLine: -1, url: '' });
+      setError('此页面未注入内容脚本（可能不是视频页，或内容脚本未加载）');
+      return 'dead';
+    }
+  }, [tabId]);
+
+  /** 刷新按钮的自愈动作：重注入内容脚本，必要时 reload 页面 */
+  const heal = useCallback(async (): Promise<string> => {
+    if (tabId === null || tabId < 0) return '请先切换到视频标签页';
+    if (healing.current) return '正在修复，请稍候…';
+    healing.current = true;
+    try {
+      const first = await query();
+      if (first === 'ok') return '已刷新';
+
+      let injected = false;
+      try {
+        await chrome.scripting.executeScript({ target: { tabId }, files: ['content-scripts/content.js'] });
+        injected = true;
+      } catch {
+        injected = false;
+      }
+
+      if (injected) {
+        for (let i = 0; i < 5; i++) {
+          await new Promise((r) => setTimeout(r, 500));
+          if ((await query()) === 'ok') return '内容脚本已重新连接';
+        }
+      }
+
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      const url = tab?.url ?? '';
+      if (!isDeclaredVideoPage(url)) {
+        return first === 'no-status'
+          ? '内容脚本已连接但尚未上报状态；若在视频页请稍候，或手动刷新页面'
+          : '无法在此页面注入内容脚本；通用站点请先点「在此站点启用」，其余请刷新页面';
+      }
+      await chrome.tabs.reload(tabId);
+      return '内容脚本无响应，已重新加载页面（播放进度按页面默认恢复）';
+    } finally {
+      healing.current = false;
+    }
+  }, [tabId, query]);
+
+  useEffect(() => {
+    void query();
+    if (timer.current) clearInterval(timer.current);
+    timer.current = setInterval(() => void query(), 1000);
+    return () => {
+      if (timer.current) clearInterval(timer.current);
+    };
+  }, [query]);
+
+  const sendCommand = useCallback(
+    async (command: 'reload' | 'seek', arg?: { trackId?: string; index?: number }) => {
+      if (tabId === null) return;
+      try {
+        await chrome.tabs.sendMessage(
+          tabId,
+          command === 'reload'
+            ? { type: 'cmd', command: 'reload', trackId: arg?.trackId }
+            : { type: 'cmd', command: 'seek', index: arg?.index ?? 0 },
+        );
+      } catch (e) {
+        setError(String(e));
+      }
+      void query();
+    },
+    [tabId, query],
+  );
+
+  // 切换标签页时不要继续展示上一个标签页的内容
+  const currentView = view && view.tabId === tabId ? view : null;
+  return { view: currentView, error, refresh: query, heal, sendCommand };
+}
+
+export function formatTime(sec: number): string {
+  const s = Math.max(0, sec);
+  const m = Math.floor(s / 60);
+  const r = Math.floor(s % 60);
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+export function useQueryParam(name: string): string | null {
+  const [v] = useState(() => new URLSearchParams(location.search).get(name));
+  return v;
+}

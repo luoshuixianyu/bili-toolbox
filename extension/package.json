@@ -1,0 +1,34 @@
+{
+  "name": "bili-toolbox",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "哔哩工具箱 —— 模块化浏览器扩展工具箱，首个模块：字幕桥接",
+  "scripts": {
+    "dev": "wxt -b chrome",
+    "dev:edge": "wxt -b edge",
+    "dev:firefox": "wxt -b firefox",
+    "build": "wxt build -b chrome",
+    "build:firefox": "wxt build -b firefox",
+    "zip": "wxt zip -b chrome",
+    "compile": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "postinstall": "wxt prepare",
+    "test:page": "node test/serve.js"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.3.9",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@wxt-dev/module-react": "^1.2.2",
+    "typescript": "^7.0.2",
+    "vitest": "^3.2.4",
+    "wxt": "^0.21.5"
+  }
+}

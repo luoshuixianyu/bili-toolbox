@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>字幕悬浮窗 · Bilibili Lyrics Bridge</title>
+<style>
+  :root{
+    --bg:rgba(14,16,22,.88); --fg:#f2f4f8; --dim:rgba(242,244,248,.42);
+    --cur:#ffffff; --accent:#7dd3fc; --line:rgba(255,255,255,.10); --ok:#4ade80; --bad:#fb7185;
+  }
+  html[data-theme="light"]{
+    --bg:rgba(250,250,252,.92); --fg:#1b2030; --dim:rgba(27,32,48,.45);
+    --cur:#101828; --accent:#0369a1; --line:rgba(0,0,0,.10); --ok:#15803d; --bad:#be123c;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{
+    background:var(--bg); color:var(--fg); overflow:hidden;
+    font-family:"PingFang SC","Microsoft YaHei","Segoe UI",system-ui,sans-serif;
+    -webkit-font-smoothing:antialiased; user-select:none;
+  }
+  #close{
+    position:absolute;top:6px;right:8px;z-index:2;width:24px;height:24px;
+    display:flex;align-items:center;justify-content:center;padding:0;
+    border:none;border-radius:6px;background:transparent;color:var(--dim);
+    font-size:16px;line-height:1;cursor:pointer;font-family:inherit;
+  }
+  #close:hover{color:var(--fg);background:var(--line)}
+  #stage{
+    position:absolute;left:0;right:0;top:0;bottom:26px;
+    display:flex;flex-direction:column;justify-content:center;align-items:center;
+    padding:14px 40px 0;text-align:center;gap:18px;
+  }
+  .prev,.next{
+    font-size:14px;line-height:1.5;color:var(--dim);max-width:100%;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+    transition:opacity .25s;
+  }
+  #cur{
+    font-size:26px;line-height:1.45;font-weight:600;color:var(--cur);
+    max-width:100%;text-shadow:0 2px 18px rgba(0,0,0,.35);
+    transition:opacity .18s,transform .18s;
+  }
+  #cur.idle{font-size:14px;font-weight:400;color:var(--dim);text-shadow:none}
+  html[data-theme="light"] #cur{text-shadow:none}
+  #trans{font-size:15px;color:var(--accent);max-width:100%;min-height:0}
+  #bar{position:absolute;left:0;right:0;bottom:0;height:26px;display:flex;align-items:center;gap:9px;padding:0 12px;font-size:10px;color:var(--dim)}
+  #track{flex:1;height:2px;background:var(--line);border-radius:2px;overflow:hidden}
+  #fill{height:100%;width:0;background:var(--accent);transition:width .1s linear}
+  #time{font-variant-numeric:tabular-nums;min-width:78px;text-align:right}
+</style>
+</head>
+<body>
+<button id="close" title="关闭悬浮窗" aria-label="关闭悬浮窗">×</button>
+<div id="stage">
+  <div class="prev" id="prev"></div>
+  <div id="cur" class="idle">打开 B 站视频后，这里会显示当前字幕行</div>
+  <div id="trans"></div>
+  <div class="next" id="next"></div>
+</div>
+<div id="bar">
+  <span id="lang">—</span>
+  <div id="track"><div id="fill"></div></div>
+  <span id="time">00:00 / 00:00</span>
+</div>
+<script>
+(function(){
+  'use strict';
+  var $=function(id){return document.getElementById(id);};
+  var snap=null, lastIndex=-2;
+  window.__lines=[]; window.__tLines=[];
+
+  var q=new URLSearchParams(location.search);
+  if(q.get('theme')==='light') document.documentElement.setAttribute('data-theme','light');
+  $('close').onclick=function(){ window.close(); };
+
+  function fmt(s){
+    s=Math.max(0,s||0);
+    var m=Math.floor(s/60), r=Math.floor(s%60);
+    return String(m).padStart(2,'0')+':'+String(r).padStart(2,'0');
+  }
+  function nowT(s){
+    if(!s) return 0;
+    if(s.paused) return s.t;
+    var age=(Date.now()-(s.serverTime||Date.now()))/1000;
+    return s.t + Math.max(0,age)*(s.rate||1);
+  }
+  function nearest(arr,t){
+    for(var i=0;i<arr.length;i++) if(arr[i].from<=t && t<=arr[i].to) return arr[i].text;
+    return '';
+  }
+  function render(){
+    requestAnimationFrame(render);
+    if(!snap) return;
+    var t=nowT(snap);
+    var dur=(snap.durationMs||0)/1000;
+    $('fill').style.width=(dur>0?Math.min(100,t/dur*100):0)+'%';
+    $('time').textContent=fmt(t)+' / '+(dur>0?fmt(dur):'--:--');
+    var cur=$('cur');
+    if(!snap.hasSubtitle){
+      if(lastIndex!==-99){
+        lastIndex=-99; cur.className='idle';
+        cur.textContent='打开 B 站视频后，这里会显示当前字幕行';
+        $('prev').textContent=''; $('next').textContent=''; $('trans').textContent='';
+      }
+      return;
+    }
+    // 本地按时间轴二分，避免依赖高频 SSE 也能平滑过句；空档保持上一行
+    var line=null,idx=-1;
+    if(window.__lines && window.__lines.length){
+      var a=window.__lines, lo=0, hi=a.length-1, ans=-1;
+      while(lo<=hi){var mid=(lo+hi)>>1; if(a[mid].from<=t){ans=mid;lo=mid+1;}else hi=mid-1;}
+      if(ans>=0){idx=ans;line=a[ans];}
+    } else if(snap.line){ idx=snap.index; line=snap.line; }
+    if(idx===lastIndex) return;
+    lastIndex=idx;
+    cur.className='';
+    if(line){
+      cur.textContent=line.text;
+      $('prev').textContent=(window.__lines&&idx>0)?window.__lines[idx-1].text:(snap.prev||'');
+      $('next').textContent=(window.__lines&&idx>=0&&idx+1<window.__lines.length)?window.__lines[idx+1].text:(snap.next||'');
+      $('trans').textContent=(window.__tLines&&window.__tLines.length)?nearest(window.__tLines,t):(snap.translation||'');
+      cur.style.opacity='.35'; cur.style.transform='translateY(4px)';
+      requestAnimationFrame(function(){cur.style.opacity='1';cur.style.transform='none';});
+    }else{
+      cur.textContent=''; $('prev').textContent=''; $('next').textContent=''; $('trans').textContent='';
+    }
+  }
+  function apply(s){
+    snap=s;
+    $('lang').textContent = s.hasSubtitle ? ((s.langDoc||'—')+' / '+(s.lang||'—')) : '—';
+  }
+  function onEvent(s){
+    apply(s);
+    if(s.lines) window.__lines=s.lines;
+    if(s.translationLines) window.__tLines=s.translationLines;
+    lastIndex=-2;
+  }
+  function fetchLines(){
+    fetch('/api/state').then(function(r){return r.json();}).then(function(j){
+      window.__lines=j.lines||[]; window.__tLines=j.translationLines||[]; lastIndex=-2;
+    }).catch(function(){});
+  }
+  var es=new EventSource('/events');
+  es.addEventListener('state',function(e){ onEvent(JSON.parse(e.data)); fetchLines(); });
+  es.addEventListener('subtitle',function(e){ onEvent(JSON.parse(e.data)); fetchLines(); });
+  es.addEventListener('clock',function(e){ apply(JSON.parse(e.data)); });
+  es.addEventListener('end',function(e){
+    onEvent(JSON.parse(e.data)); window.__lines=[]; window.__tLines=[];
+  });
+  es.addEventListener('languages',function(e){
+    try{
+      var l=JSON.parse(e.data);
+      if(l&&l.length) $('lang').title=l.map(function(x){return x.lan_doc+' ('+x.lan+')';}).join(' / ');
+    }catch(_){}
+  });
+  render();
+})();
+</script>
+</body>
+</html>

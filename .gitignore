@@ -1,0 +1,19 @@
+# 依赖与构建缓存
+node_modules/
+.output/
+.wxt/
+
+# 运行日志
+logs/
+*.log
+
+# 本地工具配置与系统文件
+.claude/settings.local.json
+.DS_Store
+Thumbs.db
+
+# 内部交接与归档（仅本地保留）
+HANDOVER.md
+notes/
+
+# 注意：dist/ 与 hub/BiliHubTray.exe 按第一个版本需要提交，勿忽略
