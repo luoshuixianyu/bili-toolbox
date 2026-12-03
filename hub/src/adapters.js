@@ -9,6 +9,9 @@
  *
  * 已实现：
  *   console     —— 终端打印当前行，永远可用，用作基线
+ *   nowPlaying  —— Folia Now Playing WS（9863）
+ *   playerCap   —— Nexus PlayerCap 兼容 WS（8765）
+ *   stageMedia  —— Folia Stage 媒体会话：静音音频给妙控窗提供真实播放时钟
  *   foliaStage  —— Folia Stage API（POST /stage/lyrics + /stage/lyrics/clock + DELETE /stage/state）
  *   webhook     —— 通用 JSON POST，用于 Fadia 等未确认协议的端点
  * 由网关直接提供（非适配器）：
@@ -276,6 +279,8 @@ function createWebhookAdapter(cfg, log) {
 }
 
 const { createNowPlayingAdapter } = require('./now-playing');
+const { createPlayerCapAdapter } = require('./player-cap');
+const { createStageMediaAdapter } = require('./stage-media');
 
 class AdapterHost {
   constructor(config, log) {
@@ -285,6 +290,15 @@ class AdapterHost {
     const a = (this.config.adapters || {});
     if (!a.console || a.console.enabled !== false) this.adapters.push(createConsoleAdapter(this.log));
     this.adapters.push(createNowPlayingAdapter(a.nowPlaying || {}, this.log));
+    this.adapters.push(createPlayerCapAdapter(a.playerCap || {}, this.log));
+    const gw = this.config.gateway || {};
+    const gwHost = !gw.host || gw.host === '0.0.0.0' || gw.host === '::' ? '127.0.0.1' : gw.host;
+    const selfBase = `http://${gwHost}:${gw.port || 17860}`;
+    const sm = a.stageMedia || {};
+    this.adapters.push(createStageMediaAdapter(
+      Object.assign({}, sm, { publicBase: sm.publicBase || selfBase }),
+      this.log
+    ));
     this.adapters.push(createFoliaStageAdapter(a.foliaStage || {}, this.log));
     this.adapters.push(createWebhookAdapter(a.webhook || {}, this.log));
   }
@@ -316,4 +330,4 @@ class AdapterHost {
   }
 }
 
-module.exports = { AdapterHost, createConsoleAdapter, createFoliaStageAdapter, createWebhookAdapter, createNowPlayingAdapter };
+module.exports = { AdapterHost, createConsoleAdapter, createFoliaStageAdapter, createWebhookAdapter, createNowPlayingAdapter, createPlayerCapAdapter, createStageMediaAdapter };

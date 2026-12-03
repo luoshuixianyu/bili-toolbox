@@ -8,9 +8,13 @@
 
 const assert = require('assert');
 const fs = require('fs');
+const http = require('http');
 const path = require('path');
 const core = require('../src/core');
 const np = require('../src/now-playing');
+const pc = require('../src/player-cap');
+const sm = require('../src/stage-media');
+const sw = require('../src/silence-wav');
 const { createServer } = require('../gateway/server');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -128,11 +132,83 @@ async function main() {
     const seek = np.buildClockEvents(paused.state, { t: 30, paused: true, durationMs: 42000 }, 2400, 1000);
     assert.deepStrictEqual(seek.events.map(e => e.event), ['PlayerProgressReplay', 'PlayerProgress']);
   });
+  ok('PlayerCap 事件与单位', () => {
+    const song = pc.buildSongInfo(set);
+    assert.strictEqual(song.type, 'song_info_update');
+    assert.strictEqual(song.data.name, set.title);
+    const all = pc.buildAllLyrics(set, { t: 4, paused: false, durationMs: 42000 });
+    assert.strictEqual(all.type, 'all_lyrics');
+    assert.strictEqual(all.data.count, set.lines.length);
+    assert.strictEqual(all.data.duration, 42);
+    assert.strictEqual(all.data.position, 4);
+    assert.strictEqual(all.data.lyrics[0].play_time, 0.5);
+    assert.strictEqual(all.data.lyrics[0].text, '字幕桥接已启动');
+    assert.deepStrictEqual(pc.buildLyricUpdate({ t: 12.5 }), { type: 'lyric_update', data: { position: 12.5 } });
+    assert.strictEqual(pc.buildPause({ t: 3 }).type, 'playback_pause');
+    assert.strictEqual(pc.buildResume({ t: 3 }).data.position, 3);
+    assert.deepStrictEqual(pc.buildClearEvents().map(e => e.type), ['lyric_idle', 'player_clear']);
+    const events = pc.buildSubtitleEvents(set, { t: 5, paused: false, durationMs: 42000 }).map(e => e.type);
+    assert.deepStrictEqual(events, ['song_info_update', 'all_lyrics', 'playback_resume', 'lyric_update']);
+  });
+  ok('PlayerCap 时钟事件', () => {
+    const prev = { t: null, paused: null, lastUpdateAt: 0 };
+    const first = pc.buildClockEvents(prev, { t: 2, paused: false }, 1000, 1000);
+    assert.deepStrictEqual(first.events.map(e => e.type), ['lyric_update']);
+    const throttled = pc.buildClockEvents(first.state, { t: 2.2, paused: false }, 1500, 1000);
+    assert.strictEqual(throttled.events.length, 0);
+    const due = pc.buildClockEvents(first.state, { t: 3.0, paused: false }, 2200, 1000);
+    assert.deepStrictEqual(due.events.map(e => e.type), ['lyric_update']);
+    const paused = pc.buildClockEvents(due.state, { t: 3.0, paused: true }, 2300, 1000);
+    assert.deepStrictEqual(paused.events.map(e => e.type), ['playback_pause', 'lyric_update']);
+    const seek = pc.buildClockEvents(paused.state, { t: 30, paused: true }, 2400, 1000);
+    assert.deepStrictEqual(seek.events.map(e => e.type), ['lyric_update']);
+    assert.strictEqual(seek.events[0].data.position, 30);
+  });
+  ok('静音 WAV：头与时长', () => {
+    const buf = sw.buildSilenceWav(2000);
+    assert.strictEqual(buf.length, 44 + 16000);
+    assert.strictEqual(buf.toString('ascii', 0, 4), 'RIFF');
+    assert.strictEqual(buf.toString('ascii', 8, 12), 'WAVE');
+    assert.strictEqual(buf.readUInt16LE(22), 1, '单声道');
+    assert.strictEqual(buf.readUInt32LE(24), sw.SAMPLE_RATE);
+    assert.strictEqual(buf.readUInt16LE(34), 8, '8-bit');
+    assert.strictEqual(buf.readUInt32LE(40), 16000, 'data 长度');
+    assert.strictEqual(buf[44], 0x80, '静音样本 0x80');
+    assert.strictEqual(sw.normalizeDurationMs(0), 1000);
+    assert.strictEqual(sw.normalizeDurationMs(999999999), 4 * 60 * 60 * 1000);
+  });
+  ok('静音 WAV：Range 解析', () => {
+    assert.deepStrictEqual(sw.parseRange('bytes=0-99', 1000), { start: 0, end: 99 });
+    assert.deepStrictEqual(sw.parseRange('bytes=900-', 1000), { start: 900, end: 999 });
+    assert.deepStrictEqual(sw.parseRange('bytes=-100', 1000), { start: 900, end: 999 });
+    assert.strictEqual(sw.parseRange('bytes=1000-', 1000), null);
+    assert.strictEqual(sw.parseRange('items=0-1', 1000), null);
+  });
+  ok('Stage 媒体会话请求体', () => {
+    const body = sm.buildSessionBody(set, { t: 4, paused: false, durationMs: 42000 }, 'http://127.0.0.1:17860/');
+    assert.strictEqual(body.audioUrl, 'http://127.0.0.1:17860/stage-silence.wav?ms=42000');
+    assert.strictEqual(body.durationMs, 42000);
+    assert.strictEqual(body.lyricsFormat, 'lrc');
+    assert.ok(body.lyricsText.startsWith('[00:00.50]'));
+    assert.strictEqual(body.title, set.title);
+  });
+  ok('Stage 媒体控制决策', () => {
+    const first = sm.decideControl({ t: null, paused: null }, { t: 2, paused: false });
+    assert.strictEqual(first.events.length, 0);
+    const seek = sm.decideControl(first.state, { t: 30, paused: false });
+    assert.deepStrictEqual(seek.events, [{ action: 'seek', positionMs: 30000 }]);
+    const pause = sm.decideControl(seek.state, { t: 31, paused: true });
+    assert.deepStrictEqual(pause.events, [{ action: 'pause' }]);
+    const resume = sm.decideControl(pause.state, { t: 31, paused: false });
+    assert.deepStrictEqual(resume.events, [{ action: 'resume' }, { action: 'seek', positionMs: 31000 }]);
+  });
 
   console.log('\n[2/3] 网关 HTTP 契约');
   config.adapters.console.enabled = false;
   config.adapters.foliaStage.enabled = false; // 本机 Folia 未开启，避免探测等待
   config.adapters.nowPlaying = { enabled: false }; // 测试不占用 9863
+  config.adapters.playerCap = { enabled: false }; // 测试不占用 8765
+  config.adapters.stageMedia = { enabled: false }; // 测试不访问 Folia
   config.adapters.webhook.enabled = false;
   const app = createServer(config, {});
   await new Promise(r => app.server.listen(0, '127.0.0.1', r));
@@ -165,6 +241,20 @@ async function main() {
   assert.ok(lrc.startsWith('[00:00.50]'));
   console.log('  ✓ GET /lrc（LRC 导出）');
 
+  const wav = await fetch(base + '/stage-silence.wav?ms=2000');
+  assert.strictEqual(wav.status, 200);
+  assert.ok((wav.headers.get('content-type') || '').indexOf('audio/wav') >= 0);
+  assert.strictEqual(Number(wav.headers.get('content-length')), 16044);
+  assert.strictEqual((await wav.arrayBuffer()).byteLength, 16044);
+  const wavRange = await fetch(base + '/stage-silence.wav?ms=2000', { headers: { Range: 'bytes=0-99' } });
+  assert.strictEqual(wavRange.status, 206);
+  assert.strictEqual(wavRange.headers.get('content-range'), 'bytes 0-99/16044');
+  assert.strictEqual((await wavRange.arrayBuffer()).byteLength, 100);
+  const wavHead = await fetch(base + '/stage-silence.wav?ms=2000', { method: 'HEAD' });
+  assert.strictEqual(wavHead.status, 200);
+  assert.strictEqual(Number(wavHead.headers.get('content-length')), 16044);
+  console.log('  ✓ GET/HEAD /stage-silence.wav（200 / 206 / Range）');
+
   const state = await get('/api/state');
   assert.strictEqual(state.lines.length, sample.body.length);
   assert.strictEqual(state.state.t, 4.0);
@@ -182,6 +272,45 @@ async function main() {
   const missing = await fetch(base + '/nope');
   assert.strictEqual(missing.status, 404);
   console.log('  ✓ 未知路径 404');
+
+  console.log('\n[2.5/3] Stage 媒体适配器（假 Stage API）');
+  const seen = [];
+  const fake = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', c => { body += c; });
+    req.on('end', () => {
+      seen.push({ method: req.method, url: req.url, body: body ? JSON.parse(body) : null });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (req.url === '/stage/player/time') res.end(JSON.stringify({ positionMs: 6000, durationMs: 42000 }));
+      else res.end(JSON.stringify({ ok: true }));
+    });
+  });
+  await new Promise(r => fake.listen(0, '127.0.0.1', r));
+  const fakeBase = `http://127.0.0.1:${fake.address().port}`;
+  const sma = sm.createStageMediaAdapter(
+    { enabled: true, baseUrl: fakeBase, token: 't', publicBase: 'http://127.0.0.1:17860' },
+    () => {}
+  );
+  sma.onSubtitle(set, { t: 5, paused: false, durationMs: 42000 });
+  await new Promise(r => setTimeout(r, 150));
+  sma.onClock({ t: 6, paused: false, durationMs: 42000 });
+  sma.onClock({ t: 20, paused: false, durationMs: 42000 });
+  sma.onClock({ t: 20, paused: true, durationMs: 42000 });
+  await new Promise(r => setTimeout(r, 150));
+  assert.ok(seen.some(r => r.method === 'POST' && r.url === '/stage/session'
+    && r.body.audioUrl === 'http://127.0.0.1:17860/stage-silence.wav?ms=42000'
+    && r.body.lyricsFormat === 'lrc' && r.body.lyricsText.startsWith('[00:00.50]')), '应推送媒体会话');
+  assert.ok(seen.some(r => r.method === 'POST' && r.url === '/stage/player/control'
+    && r.body.action === 'seek' && r.body.positionMs === 20000), 'seek 应对齐到 20s');
+  assert.ok(seen.some(r => r.method === 'POST' && r.url === '/stage/player/control'
+    && r.body.action === 'pause'), '暂停应下发 pause');
+  assert.ok(seen.some(r => r.method === 'GET' && r.url === '/stage/player/time'), '应读取播放器时间');
+  sma.onEnd();
+  await new Promise(r => setTimeout(r, 100));
+  assert.ok(seen.some(r => r.method === 'DELETE' && r.url === '/stage/state'), '结束应清理 Stage 状态');
+  sma.close();
+  await new Promise(r => fake.close(r));
+  console.log('  ✓ stageMedia 会话语义（session / seek / pause / time / delete）');
 
   console.log('\n[3/3] SSE 与清场');
   const ctrl = new AbortController();
@@ -219,6 +348,26 @@ async function main() {
     ws.close();
     await srv.close();
     console.log('  ✓ Now Playing WebSocket 冒烟');
+
+    const cap = pc.createPlayerCapServer({ host: '127.0.0.1', port: 0 }, () => {});
+    assert.strictEqual(await cap.start(), true);
+    const capBase = `http://127.0.0.1:${cap.status().port}`;
+    const capStatus = await (await fetch(capBase + '/service-status')).json();
+    assert.ok(Array.isArray(capStatus.data.player_support));
+    for (const pathname of ['/ws', '/bili-toolbox/ws']) {
+      const cws = new WebSocket(`ws://127.0.0.1:${cap.status().port}${pathname}`);
+      await new Promise((resolve, reject) => {
+        cws.onopen = resolve;
+        cws.onerror = () => reject(new Error('PlayerCap WebSocket 连接失败'));
+      });
+      const cgot = new Promise((resolve) => { cws.onmessage = (e) => resolve(JSON.parse(e.data)); });
+      cap.broadcast({ type: 'song_info_update', data: { name: '测试' } });
+      const cmsg = await cgot;
+      assert.strictEqual(cmsg.type, 'song_info_update');
+      cws.close();
+    }
+    await cap.close();
+    console.log('  ✓ PlayerCap /service-status 与 WebSocket 冒烟');
   } else {
     console.log('  - 跳过 WebSocket 冒烟（Node < 22）');
   }

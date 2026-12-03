@@ -22,6 +22,7 @@ const { EventEmitter } = require('events');
 const core = require('../src/core');
 const folia = require('../src/folia');
 const { AdapterHost } = require('../src/adapters');
+const { serveSilenceWav } = require('../src/silence-wav');
 
 const ROOT = path.resolve(__dirname, '..');
 const MAX_BODY = 2 * 1024 * 1024; // 与 Folia Stage 的 2 MiB 限制保持一致
@@ -96,6 +97,8 @@ function createServer(config, opts) {
   if (opts.noFolia) {
     if (config.adapters.foliaStage) config.adapters.foliaStage.enabled = false;
     if (config.adapters.nowPlaying) config.adapters.nowPlaying.enabled = false;
+    if (config.adapters.playerCap) config.adapters.playerCap.enabled = false;
+    if (config.adapters.stageMedia) config.adapters.stageMedia.enabled = false;
   }
   const bus = new EventEmitter();
   bus.setMaxListeners(100);
@@ -238,7 +241,7 @@ function createServer(config, opts) {
     if (req.method === 'GET' && pathname === '/api/health') {
       return sendJson(res, 200, {
         ok: true,
-        version: '0.1.0',
+        version: '0.2.0',
         uptimeSec: Math.round(process.uptime()),
         hasSubtitle: Boolean(state.set),
         lastPushAt: state.lastPushAt,
@@ -269,6 +272,11 @@ function createServer(config, opts) {
     if (req.method === 'GET' && pathname === '/lrc') {
       if (!state.set) return sendText(res, 200, '');
       return sendText(res, 200, core.toLrc(state.set.lines), 'text/plain; charset=utf-8');
+    }
+
+    // 静音 WAV：Folia Stage 媒体会话的音频源（?ms=视频时长）
+    if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/stage-silence.wav') {
+      return serveSilenceWav(req, res, req.url);
     }
 
     if (pathname === '/favicon.ico') { res.writeHead(204); return res.end(); }
@@ -303,6 +311,15 @@ async function main() {
     const np = config.adapters.nowPlaying || {};
     if (np.enabled) {
       log(`Now Playing（Folia）：ws://${np.host || '127.0.0.1'}:${np.port || 9863}/api/ws/lyric`);
+    }
+    const pc = config.adapters.playerCap || {};
+    if (pc.enabled) {
+      log(`PlayerCap（Folia）：http://${pc.host || '127.0.0.1'}:${pc.port || 8765}/service-status`);
+    }
+    const sm = config.adapters.stageMedia || {};
+    if (sm.enabled) {
+      log(`Stage 媒体会话（妙控窗进度）：静音 WAV http://${hostAddr}:${port}/stage-silence.wav?ms=<视频时长>`);
+      log('[StageMedia] Folia 需在 设置 → 连接与集成 → 舞台模式 选择来源 Stage API；连接失败时日志会给出提示');
     }
     if (config.adapters.foliaStage && config.adapters.foliaStage.enabled) {
       const r = await folia.probe(config.adapters.foliaStage);

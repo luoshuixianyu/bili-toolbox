@@ -27,7 +27,7 @@
 
 ```bash
 cd hub
-npm start          # 默认 http://127.0.0.1:17860；同时监听 ws://127.0.0.1:9863/api/ws/lyric
+npm start          # 默认 http://127.0.0.1:17860；同时监听 Now Playing(9863) 与 PlayerCap(8765)
 ```
 
 然后在扩展「设置 → 桥接后端」填 `http://127.0.0.1:17860` 并保存。
@@ -39,6 +39,27 @@ npm start          # 默认 http://127.0.0.1:17860；同时监听 ws://127.0.0.1
 3. 播放视频后，Folia 会显示标题与歌词，并跟随暂停、拖动与切 P。
 
 > 新版 Folia 的 Stage API 已移除歌词时钟接口，因此不再使用 Stage 推送；旧的 `foliaStage` 适配器默认关闭。
+
+**Folia 联动（PlayerCap 模式，用于妙控窗进度/歌词）**：
+
+网关同时提供 Nexus PlayerCap 兼容接口（`http://127.0.0.1:8765/service-status` + `ws://127.0.0.1:8765/ws`），适合需要妙控窗显示当前进度与歌词的场景：
+
+1. 保持网关运行，日志出现 `[PlayerCap] 监听 ws://127.0.0.1:8765/ws`。
+2. Folia → 设置 → 连接与集成 → 舞台模式 → 来源选 **PlayerCap**；地址填 `localhost:8765`；Player 留空或 `bili-toolbox`；时间轴保持默认 `play_time`。
+3. 播放视频后，主播放器与妙控窗应显示进度与歌词；暂停、拖动会通过 `playback_pause/resume` 与 `lyric_update` 跟随。
+
+Now Playing 与 PlayerCap 两个适配器可同时运行，Folia 侧切换来源即可。
+
+**Folia 联动（Stage 媒体会话，修复妙控窗进度不走时）**：
+
+PlayerCap/Now Playing 能让主窗口显示进度，但 Folia 妙控窗的时钟取自主播放器的音频时间；浏览器字幕源没有音频，妙控窗就会停在 1 秒。`stageMedia` 适配器会生成一段与视频等长的**静音 WAV**，通过 Stage API 让 Folia 实际播放它，从而获得真实时钟；浏览器 seek/暂停时网关主动控制 Folia 播放器对齐。
+
+1. Folia → 设置 → 连接与集成 → 舞台模式 → 来源选 **Stage API**（不是 PlayerCap / Now Playing）。
+2. 确认 `hub/config.json` 的 `adapters.stageMedia.enabled` 为 `true`（当前版本默认开启），重启网关（托盘菜单「重启后端」）。
+3. 若日志提示未发现 Stage 连接，把 Folia 设置里的 Token 填到 `adapters.stageMedia.token`（`baseUrl` 留空则用 `http://127.0.0.1:32107`）。
+4. 播放视频后，妙控窗应能自动走进度；拖动/暂停浏览器后由网关在 ~1.5 秒内校正（漂移阈值 500ms）。
+
+可选配置：`syncIntervalMs`（漂移检查间隔）、`driftThresholdMs`（允许偏差）、`publicBase`（Folia 访问本机网关的地址，默认 `http://127.0.0.1:17860`）。妙控窗上拖动进度条只会移动 Folia 的静音播放器，不能反向控制浏览器，随后会被校正回浏览器时间。
 
 ---
 
@@ -67,8 +88,8 @@ bili-toolbox/
 ├─ dist/
 │  └─ chrome-mv3/            构建产物（加载这个目录）
 └─ hub/                      本地网关（可选）
-   ├─ gateway/server.js      /api/push、/events、/v1/lyric、/lrc
-   ├─ src/                  core / folia / now-playing / adapters / overlay
+   ├─ gateway/server.js      /api/push、/events、/v1/lyric、/lrc、/stage-silence.wav
+   ├─ src/                  core / folia / now-playing / player-cap / stage-media / silence-wav / adapters / overlay
    ├─ launcher/             BiliHubTray.cs + build.cmd（托盘启动器源码）
    ├─ BiliHubTray.exe       一键后台启动网关（无控制台）
    ├─ config.json

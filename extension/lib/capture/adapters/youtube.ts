@@ -65,6 +65,22 @@ function cleanUrl(): string {
   return vid ? `${u.origin}/watch?v=${vid}` : u.href.split('?')[0] ?? u.href;
 }
 
+/** 隔离世界读不到页面播放器的 getVideoData，作者从频道名的 DOM 兜底 */
+function channelNameFromDom(): string | undefined {
+  const selectors = [
+    'ytd-watch-metadata #owner ytd-channel-name a',
+    '#owner ytd-channel-name a',
+    'ytd-video-owner-renderer ytd-channel-name a',
+    'span[itemprop="author"] link[itemprop="name"]',
+  ];
+  for (const sel of selectors) {
+    const el = document.querySelector(sel);
+    const text = (el?.getAttribute('content') ?? el?.textContent ?? '').trim();
+    if (text) return text;
+  }
+  return undefined;
+}
+
 /** 标题/时长/歌手：优先播放器数据，其次 meta / 文档标题 */
 function docMeta(): { title: string; artist?: string; durationMs?: number } {
   const data = getPlayer()?.getVideoData?.() ?? {};
@@ -75,7 +91,7 @@ function docMeta(): { title: string; artist?: string; durationMs?: number } {
   const media = findYtVideo();
   return {
     title: title || 'YouTube',
-    artist: data.author,
+    artist: data.author || channelNameFromDom(),
     durationMs: media && Number.isFinite(media.duration) ? Math.round(media.duration * 1000) : undefined,
   };
 }

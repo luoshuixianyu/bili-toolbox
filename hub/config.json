@@ -23,6 +23,24 @@
       "port": 9863,
       "progressIntervalMs": 1000
     },
+    "playerCap": {
+      "enabled": true,
+      "host": "127.0.0.1",
+      "port": 8765,
+      "progressIntervalMs": 1000
+    },
+    "stageMedia": {
+      "enabled": true,
+      "autoDiscover": true,
+      "connectionFile": null,
+      "baseUrl": null,
+      "token": null,
+      "publicBase": null,
+      "syncIntervalMs": 1500,
+      "driftThresholdMs": 500,
+      "seekAfterSessionMs": 800,
+      "requestTimeoutMs": 2500
+    },
     "foliaStage": {
       "enabled": false,
       "autoDiscover": true,
