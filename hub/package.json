@@ -1,6 +1,6 @@
 {
   "name": "bilibili-lyrics-bridge",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "description": "Bilibili subtitle -> local gateway -> overlay / Folia Stage API / Webhook",
   "main": "gateway/server.js",
