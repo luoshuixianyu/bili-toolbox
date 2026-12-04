@@ -1,7 +1,7 @@
 {
   "name": "bili-toolbox",
   "private": true,
-  "version": "0.3.2",
+  "version": "0.4.0",
   "type": "module",
   "description": "哔哩工具箱 —— 模块化浏览器扩展工具箱，首个模块：字幕桥接",
   "scripts": {

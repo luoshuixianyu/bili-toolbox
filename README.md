@@ -50,7 +50,7 @@ npm run build      # 构建到 extension/.output/chrome-mv3
 
 ## 版本
 
-当前版本 **v0.3.2**。更新记录见 [Releases](https://github.com/luoshuixianyu/bili-toolbox/releases)。
+当前版本 **v0.4.0**。更新记录见 [Releases](https://github.com/luoshuixianyu/bili-toolbox/releases)。
 
 ## 安全
 

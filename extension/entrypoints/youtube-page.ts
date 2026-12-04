@@ -19,7 +19,19 @@ interface YtTrack {
 interface YtPlayerElement extends HTMLElement {
   getOption?: (mod: string, opt: string) => unknown;
   setOption?: (mod: string, opt: string, value: unknown) => void;
+  loadModule?: (name: string) => void;
+  getPlayerResponse?: () => YtPlayerResponse | undefined;
+  getVideoData?: () => { video_id?: string; title?: string; author?: string };
 }
+
+interface YtPlayerResponse {
+  videoDetails?: { videoId?: string };
+  captions?: {
+    playerCaptionsTracklistRenderer?: { captionTracks?: YtTrack[] };
+  };
+}
+
+let captionsModuleRequested = false;
 
 export default defineUnlistedScript(() => {
   const w = window as unknown as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -102,12 +114,29 @@ export default defineUnlistedScript(() => {
   function playerEl(): YtPlayerElement | null {
     for (const id of ['movie_player', 'ytd-player', 'shorts-player']) {
       const el = document.getElementById(id) as YtPlayerElement | null;
-      if (el && typeof el.getOption === 'function') return el;
+      if (el && (typeof el.getOption === 'function' || typeof el.getPlayerResponse === 'function')) return el;
     }
     return null;
   }
 
-  function readTracks(): YtTrack[] {
+  function currentVideoId(): string | null {
+    try {
+      const u = new URL(location.href);
+      if (u.pathname.startsWith('/shorts/')) return u.pathname.split('/')[2] ?? null;
+      return u.searchParams.get('v');
+    } catch {
+      return null;
+    }
+  }
+
+  /** SPA 换视频后 playerResponse / ytInitialPlayerResponse 可能是上一视频的，先校验 */
+  function sameVideo(response: YtPlayerResponse | undefined): boolean {
+    const vid = response?.videoDetails?.videoId;
+    const cur = currentVideoId();
+    return !vid || !cur || vid === cur;
+  }
+
+  function optionTracks(): YtTrack[] {
     const p = playerEl();
     if (p?.getOption) {
       try {
@@ -117,8 +146,56 @@ export default defineUnlistedScript(() => {
         /* ignore */
       }
     }
-    const list = w.ytInitialPlayerResponse?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
-    return Array.isArray(list) ? (list as YtTrack[]) : [];
+    return [];
+  }
+
+  function playerResponseTracks(): YtTrack[] {
+    try {
+      const response = playerEl()?.getPlayerResponse?.();
+      if (!response || !sameVideo(response)) return [];
+      const list = response.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+      return Array.isArray(list) ? list : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function initialTracks(): YtTrack[] {
+    const response = w.ytInitialPlayerResponse as YtPlayerResponse | undefined;
+    if (!response || !sameVideo(response)) return [];
+    const list = response.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+    return Array.isArray(list) ? list : [];
+  }
+
+  /** 自动字幕轨要等 captions 模块加载后才出现在 getOption，逐级兜底并轮询 */
+  async function resolveTracklist(): Promise<{ tracks: YtTrack[]; source: string }> {
+    const option = optionTracks();
+    if (option.length) return { tracks: option, source: 'option' };
+
+    const p = playerEl();
+    if (p && !captionsModuleRequested) {
+      captionsModuleRequested = true;
+      try {
+        p.loadModule?.('captions');
+      } catch {
+        /* 播放器版本可能不支持 */
+      }
+    }
+
+    const fromResponse = playerResponseTracks();
+    if (fromResponse.length) return { tracks: fromResponse, source: 'playerResponse' };
+
+    const started = Date.now();
+    while (Date.now() - started < 1200) {
+      await new Promise((r) => setTimeout(r, 150));
+      const late = optionTracks();
+      if (late.length) return { tracks: late, source: 'option-after-load' };
+      const response = playerResponseTracks();
+      if (response.length) return { tracks: response, source: 'playerResponse' };
+    }
+
+    const initial = initialTracks();
+    return { tracks: initial, source: initial.length ? 'initialResponse' : 'none' };
   }
 
   function serializeTracks(list: YtTrack[]): YtTrack[] {
@@ -141,8 +218,9 @@ export default defineUnlistedScript(() => {
     if (cached) return cached;
 
     const p = playerEl();
-    if (!p?.getOption) return null;
-    const list = readTracks();
+    if (!p) return null;
+    const { tracks: list, source } = await resolveTracklist();
+    if (source !== 'option') log('轨道来源', source, list.length);
     const target =
       list.find((t) => t.languageCode === lang && (t.kind || '') === (kind || '')) ??
       list.find((t) => t.languageCode === lang);
@@ -150,7 +228,7 @@ export default defineUnlistedScript(() => {
 
     let previous: unknown = null;
     try {
-      previous = p.getOption('captions', 'track');
+      previous = p.getOption?.('captions', 'track') ?? null;
     } catch {
       /* ignore */
     }
@@ -186,10 +264,13 @@ export default defineUnlistedScript(() => {
     if (!data || data.source !== 'tb-content' || !data.id) return;
 
     if (data.type === 'yt-tracklist') {
-      window.postMessage(
-        { source: 'tb-page', type: 'yt-tracklist-result', id: data.id, tracks: serializeTracks(readTracks()) },
-        '*',
-      );
+      void resolveTracklist().then(({ tracks, source }) => {
+        if (source !== 'option') log('轨道来源', source, tracks.length);
+        window.postMessage(
+          { source: 'tb-page', type: 'yt-tracklist-result', id: data.id, tracks: serializeTracks(tracks) },
+          '*',
+        );
+      });
     } else if (data.type === 'yt-captions') {
       void requestCaptions(String(data.lang || ''), String(data.kind || '')).then((json) => {
         window.postMessage(

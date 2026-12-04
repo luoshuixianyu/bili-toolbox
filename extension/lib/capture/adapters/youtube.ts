@@ -173,14 +173,28 @@ export function createYouTubeAdapter(): SiteAdapter {
   /** 轨道读取：隔离世界直调播放器通常无效，优先走 MAIN world 桥接 */
   async function loadTracklist(): Promise<TrackListItem[]> {
     const direct = readTracklist();
-    if (direct.length) return direct;
-    const reply = await bridgeRequest({ type: 'yt-tracklist' }, 1500);
-    const bridged = Array.isArray(reply?.tracks) ? reply!.tracks! : [];
+    if (direct.length) {
+      notice = undefined;
+      return direct;
+    }
+    notice = '正在读取 YouTube 字幕轨道…';
+    const ask = async (): Promise<TrackListItem[]> => {
+      const reply = await bridgeRequest({ type: 'yt-tracklist' }, 2500);
+      return Array.isArray(reply?.tracks) ? reply!.tracks! : [];
+    };
+    let bridged = await ask();
+    if (!bridged.length) {
+      // captions 模块/播放器响应可能晚一点就绪
+      await new Promise((r) => setTimeout(r, 800));
+      bridged = await ask();
+    }
     if (bridged.length) {
       ctx?.log('[youtube] 轨道来源=bridge', bridged.length);
-      return bridged;
+      notice = undefined;
+    } else {
+      notice = '未发现字幕轨道（视频可能未提供，或需要登录）';
     }
-    return [];
+    return bridged;
   }
 
   async function domTracks(): Promise<TrackInfo[]> {
@@ -350,7 +364,7 @@ export function createYouTubeAdapter(): SiteAdapter {
       let source = '';
 
       // 主世界桥接：让播放器自己加载目标字幕轨，截获它带 PoToken 的 json3 响应
-      const bridged = await bridgeRequest({ type: 'yt-captions', lang, kind: item?.kind || wantKind }, 8000);
+      const bridged = await bridgeRequest({ type: 'yt-captions', lang, kind: item?.kind || wantKind }, 11000);
       if (bridged?.ok && bridged.json) {
         try {
           const parsed = parseJson3(JSON.parse(bridged.json));
