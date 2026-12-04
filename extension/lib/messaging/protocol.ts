@@ -48,7 +48,7 @@ export interface LineView {
   translation?: string;
 }
 
-/** 页面净化模块：B 站合集播放方向状态 */
+/** 页面优化模块：B 站合集播放方向状态 */
 export interface CleanerStatus {
   mode: PlayMode;
   collection: {

@@ -26,8 +26,8 @@ export const TOOLBOX_MODULES: ToolboxModule[] = [
   },
   {
     id: 'cleaner',
-    name: '页面净化',
-    description: 'B 站合集顺序/倒放播放：只改变自动播放方向，不改动页面列表（页面精简后续加入）',
+    name: '页面优化',
+    description: 'B 站合集顺序/倒放播放：只改变自动播放方向，不改动页面列表（更多优化后续加入）',
     status: 'active',
   },
   {
