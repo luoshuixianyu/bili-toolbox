@@ -1,4 +1,4 @@
-# 哔哩工具箱 · 字幕桥接
+# 哔哩工具箱
 
 模块化浏览器工具箱。当前提供**字幕桥接**与**页面净化**：从 B 站 / YouTube / 通用 HTML5 视频抓取字幕，按播放时钟同步到侧栏与悬浮窗；B 站合集支持顺序/倒放播放。
 
@@ -54,8 +54,11 @@ npm run build      # 构建到 extension/.output/chrome-mv3
 
 ## 安全
 
-- 网关默认只绑定 `127.0.0.1`，无鉴权；不要做端口转发或反向代理。
-- 字幕内容仅在本机流转；请勿把 Cookie、API Key、Token 写入项目文件或日志。
+- 网关默认只绑定 `127.0.0.1`，字幕数据仅在本机流转。
+
+## 致谢
+
+- [Folia](https://github.com/chthollyphile/folia-major)：桌面歌词播放器。本项目的 Folia 联动基于其 Stage API、Now Playing 与 PlayerCap 接口，感谢项目作者与贡献者。
 
 ## 许可
 
