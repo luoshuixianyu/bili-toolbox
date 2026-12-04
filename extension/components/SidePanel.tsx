@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useActiveTab, useBridgeView, useSettings, formatTime } from './hooks';
 import { useOverlayWindow } from './useOverlayWindow';
+import { CleanerPanel } from './CleanerPanel';
 import { TOOLBOX_MODULES } from '../lib/toolbox/modules';
 import { effectiveEndpoint, type BridgeSettings } from '../lib/messaging/protocol';
 
@@ -31,7 +32,7 @@ async function enableOnCurrentSite(tabId: number, tabUrl: string): Promise<strin
 
 export function SidePanel() {
   const tabId = useActiveTab();
-  const { view, error, refresh, heal, sendCommand } = useBridgeView(tabId);
+  const { view, error, refresh, heal, sendCommand, setCollectionMode } = useBridgeView(tabId);
   const { settings, update } = useSettings();
   const { openOverlay } = useOverlayWindow();
   const [overlayMsg, setOverlayMsg] = useState('');
@@ -131,7 +132,9 @@ export function SidePanel() {
         ))}
       </nav>
 
-      {activeModule !== 'subtitles' ? (
+      {activeModule === 'cleaner' ? (
+        <CleanerPanel cleaner={view?.cleaner ?? null} onMode={(mode) => void setCollectionMode(mode)} />
+      ) : activeModule !== 'subtitles' ? (
         <div className="tb-empty">
           <div className="tb-empty-title">该模块尚未开放</div>
           <div className="tb-empty-text">

@@ -4,6 +4,7 @@
  */
 import type { TrackInfo } from '../lyric/types';
 import type { AdapterStatus } from '../capture/site-adapter';
+import type { CollectionEpisode, PlayMode } from '../cleaner/collection';
 
 export interface BridgeSettings {
   /** 桥接后端地址；为空表示「不推送，只在扩展内显示」 */
@@ -47,6 +48,20 @@ export interface LineView {
   translation?: string;
 }
 
+/** 页面净化模块：B 站合集播放方向状态 */
+export interface CleanerStatus {
+  mode: PlayMode;
+  collection: {
+    id: number;
+    title: string;
+    count: number;
+    index: number;
+    episode: CollectionEpisode;
+  } | null;
+  notice?: string;
+  error?: string;
+}
+
 /** 内容脚本 → 后台：状态心跳（每 1s 或变化时）；tabId 由后台用 sender.tab.id 填充 */
 export interface StatusMessage {
   type: 'status';
@@ -82,6 +97,7 @@ export interface GetStateMessage {
 export type CommandMessage =
   | { type: 'cmd'; tabId: number; command: 'reload'; trackId?: string }
   | { type: 'cmd'; tabId: number; command: 'seek'; index: number }
+  | { type: 'cmd'; tabId: number; command: 'collection-mode'; mode: PlayMode }
   | { type: 'cmd'; tabId: number; command: 'toggle-push' };
 
 /** 侧栏 / 选项页 → 内容脚本：设置变化 */
@@ -97,7 +113,7 @@ export interface BroadcastLine extends LineMessage {
 export type ExtMessage = StatusMessage | DocMessage | LineMessage | GetStateMessage | CommandMessage | SettingsChangedMessage;
 
 export type StateReply =
-  | { ok: true; status: ContentStatus | null; lines: { index: number; from: number; to: number; text: string; translation?: string }[] | null; activeLine: number; tabId: number; url: string }
+  | { ok: true; status: ContentStatus | null; lines: { index: number; from: number; to: number; text: string; translation?: string }[] | null; activeLine: number; tabId: number; url: string; cleaner: CleanerStatus | null }
   | { ok: false; reason: string };
 
 export type CommandReply = { ok: boolean; reason?: string };

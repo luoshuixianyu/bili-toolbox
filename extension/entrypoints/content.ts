@@ -5,6 +5,7 @@
  */
 import type { ContentScriptContext } from 'wxt/utils/content-script-context';
 import { SubtitleEngine } from '../lib/engine';
+import { CollectionEngine } from '../lib/cleaner/engine';
 import type { BridgeSettings, ContentStatus, LineView, ExtMessage } from '../lib/messaging/protocol';
 import { DEFAULT_SETTINGS } from '../lib/messaging/protocol';
 
@@ -35,6 +36,14 @@ export default defineContentScript({
         await injectScript('/youtube-page.js');
       } catch (e) {
         console.warn('[字幕模块] 主世界脚本注入失败', e);
+      }
+    }
+    // B 站：注入主世界脚本（合集条目换集需要访问页面 Vue 组件）
+    if (/(^|\.)bilibili\.com$/.test(location.hostname)) {
+      try {
+        await injectScript('/bilibili-page.js');
+      } catch (e) {
+        console.warn('[字幕模块] B 站主世界脚本注入失败', e);
       }
     }
     const log = (...args: unknown[]) => console.log('%c[字幕模块]', 'color:#7dd3fc', ...args);
@@ -74,6 +83,9 @@ export default defineContentScript({
     });
     engine.start();
 
+    const collection = new CollectionEngine(log);
+    void collection.start();
+
     // 侧栏 → 内容脚本
     chrome.runtime.onMessage.addListener((msg: ExtMessage, _sender, sendResponse) => {
       if (msg.type === 'get-state') {
@@ -84,11 +96,25 @@ export default defineContentScript({
           activeLine,
           url: location.href,
           tabId: msg.tabId ?? -1,
+          cleaner: collection.status(),
         });
         return true;
       }
       if (msg.type === 'cmd') {
-        void engine.command(msg.command === 'reload' ? { command: 'reload', trackId: msg.trackId } : msg.command === 'seek' ? { command: 'seek', index: msg.index } : { command: 'reload' });
+        if (msg.command === 'collection-mode') {
+          void collection.setMode(msg.mode);
+          sendResponse({ ok: true });
+          return true;
+        }
+        if (msg.command === 'toggle-push') {
+          sendResponse({ ok: true });
+          return true;
+        }
+        void engine.command(
+          msg.command === 'reload'
+            ? { command: 'reload', trackId: msg.trackId }
+            : { command: 'seek', index: msg.index },
+        );
         sendResponse({ ok: true });
         return true;
       }
@@ -109,6 +135,9 @@ export default defineContentScript({
     }, 2000);
 
     // 页面关闭：清场
-    ctx.addEventListener(window, 'pagehide', () => void engine.shutdown());
+    ctx.addEventListener(window, 'pagehide', () => {
+      collection.stop();
+      void engine.shutdown();
+    });
   },
 });

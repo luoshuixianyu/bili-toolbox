@@ -6,7 +6,7 @@ export default defineConfig({
     name: '哔哩工具箱',
     short_name: 'BiliToolbox',
     description: '模块化浏览器工具箱：字幕桥接（B 站 / YouTube / 通用视频）、播放增强等。',
-    version: '0.2.0',
+    version: '0.3.0',
     permissions: ['storage', 'activeTab', 'scripting', 'sidePanel'],
     host_permissions: [
       'https://www.bilibili.com/*',
@@ -25,7 +25,7 @@ export default defineConfig({
     minimum_chrome_version: '102',
     web_accessible_resources: [
       {
-        resources: ['overlay.html', 'youtube-page.js', 'assets/*', 'chunks/*'],
+        resources: ['overlay.html', 'youtube-page.js', 'bilibili-page.js', 'assets/*', 'chunks/*'],
         matches: ['https://www.bilibili.com/*', 'https://www.youtube.com/*', 'https://m.youtube.com/*'],
       },
     ],

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { BridgeSettings, ContentStatus, LineView } from '../lib/messaging/protocol';
+import type { BridgeSettings, CleanerStatus, ContentStatus, LineView } from '../lib/messaging/protocol';
+import type { PlayMode } from '../lib/cleaner/collection';
 import { DEFAULT_SETTINGS } from '../lib/messaging/protocol';
 
 // ---------------------------------------------------------------- 原生 storage
@@ -93,6 +94,7 @@ interface StateReplyOk {
   lines: LineView[] | null;
   activeLine: number;
   url: string;
+  cleaner: CleanerStatus | null;
 }
 interface StateReplyErr {
   ok: false;
@@ -105,6 +107,7 @@ export interface BridgeView {
   lines: LineView[] | null;
   activeLine: number;
   url: string;
+  cleaner: CleanerStatus | null;
 }
 
 type QueryOutcome = 'ok' | 'no-status' | 'dead';
@@ -140,15 +143,15 @@ export function useBridgeView(tabId: number | null) {
     try {
       const reply = (await chrome.tabs.sendMessage(tabId, { type: 'get-state', tabId })) as StateReplyOk | StateReplyErr | undefined;
       if (reply?.ok) {
-        setView({ tabId, status: reply.status, lines: reply.lines, activeLine: reply.activeLine, url: reply.url });
+        setView({ tabId, status: reply.status, lines: reply.lines, activeLine: reply.activeLine, url: reply.url, cleaner: reply.cleaner ?? null });
         setError(null);
         return reply.status ? 'ok' : 'no-status';
       }
-      setView({ tabId, status: null, lines: null, activeLine: -1, url: '' });
+      setView({ tabId, status: null, lines: null, activeLine: -1, url: '', cleaner: null });
       setError(reply?.reason ?? '内容脚本未响应');
       return 'dead';
     } catch {
-      setView({ tabId, status: null, lines: null, activeLine: -1, url: '' });
+      setView({ tabId, status: null, lines: null, activeLine: -1, url: '', cleaner: null });
       setError('此页面未注入内容脚本（可能不是视频页，或内容脚本未加载）');
       return 'dead';
     }
@@ -219,9 +222,22 @@ export function useBridgeView(tabId: number | null) {
     [tabId, query],
   );
 
+  const setCollectionMode = useCallback(
+    async (mode: PlayMode) => {
+      if (tabId === null) return;
+      try {
+        await chrome.tabs.sendMessage(tabId, { type: 'cmd', command: 'collection-mode', mode });
+      } catch (e) {
+        setError(String(e));
+      }
+      void query();
+    },
+    [tabId, query],
+  );
+
   // 切换标签页时不要继续展示上一个标签页的内容
   const currentView = view && view.tabId === tabId ? view : null;
-  return { view: currentView, error, refresh: query, heal, sendCommand };
+  return { view: currentView, error, refresh: query, heal, sendCommand, setCollectionMode };
 }
 
 export function formatTime(sec: number): string {

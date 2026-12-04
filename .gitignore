@@ -15,5 +15,7 @@ Thumbs.db
 # 内部交接与归档（仅本地保留）
 HANDOVER.md
 notes/
+README.local.md
+CLAUDE.md
 
 # 注意：dist/ 与 hub/BiliHubTray.exe 按第一个版本需要提交，勿忽略

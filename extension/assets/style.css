@@ -226,6 +226,13 @@ select {
   font-size: 11px;
 }
 
+.tb-ep-title {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--tb-fg);
+  word-break: break-all;
+}
+
 .tb-now-head {
   display: flex;
   align-items: center;

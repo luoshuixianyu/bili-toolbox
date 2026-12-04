@@ -27,8 +27,8 @@ export const TOOLBOX_MODULES: ToolboxModule[] = [
   {
     id: 'cleaner',
     name: '页面净化',
-    description: '隐藏推荐、广告位与无关模块，保留专注观看',
-    status: 'planned',
+    description: 'B 站合集顺序/倒放播放：只改变自动播放方向，不改动页面列表（页面精简后续加入）',
+    status: 'active',
   },
   {
     id: 'download',

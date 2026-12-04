@@ -288,7 +288,7 @@ async function main() {
   await new Promise(r => fake.listen(0, '127.0.0.1', r));
   const fakeBase = `http://127.0.0.1:${fake.address().port}`;
   const sma = sm.createStageMediaAdapter(
-    { enabled: true, baseUrl: fakeBase, token: 't', publicBase: 'http://127.0.0.1:17860' },
+    { enabled: true, autoDiscover: false, baseUrl: fakeBase, token: 't', publicBase: 'http://127.0.0.1:17860' },
     () => {}
   );
   sma.onSubtitle(set, { t: 5, paused: false, durationMs: 42000 });
