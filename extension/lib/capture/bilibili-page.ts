@@ -38,3 +38,28 @@ export function pickCidFromView(data: BiliViewData | null | undefined, page: num
   }
   return null;
 }
+
+export interface BiliViewMeta {
+  cid: string | null;
+  title: string;
+  artist: string;
+}
+
+/** view 接口是标题/作者/当前 P cid 的权威来源，SPA 换集时页面标题会短暂滞后 */
+export function pickViewMeta(data: BiliViewData | null | undefined, page: number): BiliViewMeta {
+  return {
+    cid: pickCidFromView(data, page),
+    title: typeof data?.title === 'string' ? data.title.trim() : '',
+    artist: typeof data?.owner?.name === 'string' ? data.owner.name.trim() : '',
+  };
+}
+
+/**
+ * 防止把其他视频的字幕加载到当前视频：字幕最后一条明显晚于视频时长时判为不匹配。
+ * 视频时长未知（0/NaN）时不做限制。
+ */
+export function subtitleFitsDuration(lastCueTo: number, videoDurationSec: number): boolean {
+  if (!Number.isFinite(videoDurationSec) || videoDurationSec <= 0) return true;
+  if (!Number.isFinite(lastCueTo) || lastCueTo <= 0) return true;
+  return lastCueTo <= videoDurationSec + Math.max(120, videoDurationSec * 0.5);
+}

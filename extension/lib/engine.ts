@@ -38,6 +38,8 @@ export class SubtitleEngine {
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   /** 字幕与当前媒体不一致时最多自动重扫一次，避免死循环 */
   private mismatchRetried = false;
+  /** 用户手动选择「不使用字幕」后，换页前不再自动选轨 */
+  private muted = false;
   /** 当前会话是否已向网关推送过字幕（用于换视频/无字幕时精确清场） */
   private hubSessionActive = false;
   private seq = 0;
@@ -100,6 +102,14 @@ export class SubtitleEngine {
   /** 接收后台转发的指令 */
   async command(cmd: { command: 'reload'; trackId?: string } | { command: 'seek'; index: number }): Promise<void> {
     if (cmd.command === 'reload') {
+      if (cmd.trackId === '__none__') {
+        this.muted = true;
+        this.dropDoc();
+        this.endHubSession(true);
+        this.reportStatus();
+        return;
+      }
+      this.muted = false;
       await this.refreshTracks(cmd.trackId);
       return;
     }
@@ -121,6 +131,7 @@ export class SubtitleEngine {
 
   async refreshTracks(preferredId?: string): Promise<void> {
     if (!this.adapter) return;
+    if (this.muted && !preferredId) return;
     try {
       this.tracks = await this.adapter.listTracks();
       const chosen = this.pickTrack(preferredId ?? undefined);
@@ -215,9 +226,14 @@ export class SubtitleEngine {
       this.sampler?.notify(ev.kind);
       return;
     }
+    if (ev.kind === 'tracks-changed') {
+      if (!this.muted) void this.refreshTracks();
+      return;
+    }
     if (ev.kind === 'identity' || ev.kind === 'source-lost') {
       this.sampler?.rebind(this.adapter?.getMedia() ?? null);
       if (ev.kind === 'identity') {
+        this.muted = false;
         this.dropDoc();
         this.endHubSession();
         this.tracks = [];
@@ -318,6 +334,7 @@ export class SubtitleEngine {
       ...(adapterStatus ?? { site: 'none', mediaFound: false, identityLabel: '-', tracks: [], activeTrackId: null }),
       url: location.href,
       mediaLabel: adapterStatus?.identityLabel ?? '-',
+      activeTrackId: this.muted ? '__none__' : (adapterStatus?.activeTrackId ?? null),
       title: this.doc?.meta.title ?? '',
       langDoc: this.doc?.track.label ?? null,
       clock: { t: this.clock.t, paused: this.clock.paused, rate: this.clock.rate, durationMs: this.clock.durationMs },

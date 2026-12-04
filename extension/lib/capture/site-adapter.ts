@@ -20,7 +20,8 @@ export interface AdapterStatus {
 }
 
 export interface PageEvent {
-  kind: RawSignalEvent | 'identity';
+  /** tracks-changed：字幕轨集合变化（如新页面没有可用字幕），需要刷新/清场 */
+  kind: RawSignalEvent | 'identity' | 'tracks-changed';
   mediaId?: string;
   contextId?: string;
 }

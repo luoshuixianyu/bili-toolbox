@@ -11,7 +11,7 @@ import type { LyricDoc, TrackInfo } from '@@/lib/lyric/types';
 import { createDoc } from '@@/lib/lyric/types';
 import { parseBiliJson } from '@@/lib/lyric/parsers';
 import type { SiteAdapter, AdapterContext, AdapterStatus } from '@@/lib/capture/site-adapter';
-import { parsePageNumber, pickCidFromView, type BiliViewData } from '@@/lib/capture/bilibili-page';
+import { parsePageNumber, pickViewMeta, subtitleFitsDuration, type BiliViewData, type BiliViewMeta } from '@@/lib/capture/bilibili-page';
 
 interface SubtitleItem {
   lan: string;
@@ -21,6 +21,8 @@ interface SubtitleItem {
   subtitle_url?: string;
   ai_status?: number;
   type?: number;
+  /** 播放器没有列出、或没有可下载地址的轨道 */
+  unavailable?: boolean;
 }
 
 interface PageMeta {
@@ -37,6 +39,18 @@ const VIDEO_SELECTORS = [
   'video.bpx-player-video',
   'video',
 ];
+
+/** 标题/作者/当前 P cid 以 view 接口为准；按 bvid + p 缓存，避免换集时反复请求 1MB 响应 */
+const viewMetaCache = new Map<string, BiliViewMeta>();
+const VIEW_META_CACHE_LIMIT = 8;
+
+function cacheViewMeta(key: string, meta: BiliViewMeta): void {
+  if (viewMetaCache.size >= VIEW_META_CACHE_LIMIT) {
+    const first = viewMetaCache.keys().next().value;
+    if (first !== undefined) viewMetaCache.delete(first);
+  }
+  viewMetaCache.set(key, meta);
+}
 
 function isAI(it: SubtitleItem): boolean {
   return /^ai-/i.test(it.lan || '') || Number(it.ai_status || 0) > 0;
@@ -146,6 +160,9 @@ async function bizFetchWith(
 export function createBilibiliAdapter(): SiteAdapter {
   let ctx: AdapterContext | null = null;
   let items: SubtitleItem[] = [];
+  /** items 属于哪一页（key/bvid/cid），防止换集竞态把旧列表配到新视频 */
+  let itemsFor: { key: string; bvid: string | null; cid: string | null } | null = null;
+  let lastTracksSig = '';
   let cid: string | null = null;
   let bvid: string | null = null;
   let title = '';
@@ -190,29 +207,37 @@ export function createBilibiliAdapter(): SiteAdapter {
     if (key !== scanKey) {
       // 页面已切到另一个视频：先丢弃上一页的状态，绝不沿用旧字幕
       items = [];
+      itemsFor = null;
       cid = null;
       activeTrackId = null;
       notice = undefined;
     }
     const meta = readPageMeta();
-    bvid = meta.bvid;
-    cid = meta.cid;
-    title = meta.title;
-    artist = meta.artist;
-    if (!cid && bvid) {
-      const p = parsePageNumber(location.search);
-      const r = await bizFetch(`https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(bvid)}`);
-      const data = (r.json as { code?: number; data?: BiliViewData } | null)?.data;
-      const cidFromView = pickCidFromView(data, p);
-      if (cidFromView) {
-        cid = cidFromView;
-        title = title || data?.title || '';
-        artist = data?.owner?.name || artist;
+    const page = parsePageNumber(location.search);
+    let viewMeta: BiliViewMeta | null = null;
+    if (meta.bvid) {
+      const cacheKey = `${meta.bvid}:p=${page}`;
+      viewMeta = viewMetaCache.get(cacheKey) ?? null;
+      if (!viewMeta) {
+        const r = await bizFetch(`https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(meta.bvid)}`);
+        const data = (r.json as { code?: number; data?: BiliViewData } | null)?.data;
+        if (r.ok && data) {
+          const picked = pickViewMeta(data, page);
+          if (picked.cid || picked.title) {
+            viewMeta = picked;
+            cacheViewMeta(cacheKey, picked);
+          }
+        }
       }
     }
+    bvid = meta.bvid;
+    cid = viewMeta?.cid ?? meta.cid;
+    title = viewMeta?.title || meta.title;
+    artist = viewMeta?.artist || meta.artist;
     if (!cid) {
       items = [];
-      notice = `未取到 cid（P${parsePageNumber(location.search)} 可能不存在、未登录或页面未加载完）`;
+      itemsFor = null;
+      notice = `未取到 cid（P${page} 可能不存在、未登录或页面未加载完）`;
       return;
     }
     const wbi = await bizFetch(playerInfoUrl(bvid, cid, 'wbi'));
@@ -225,12 +250,37 @@ export function createBilibiliAdapter(): SiteAdapter {
       plainList = subtitlesFromPlayerInfo(plain.json);
     }
     const chosen = choosePlayerSubtitles(wbiList, plainList);
-    items = chosen.items;
+    // 播放器语言菜单是“B 站实际展示”的权威列表；菜单已渲染时，接口里多出来的
+    // 轨道（未审核/隐藏的用户上传）标记为不可用，避免自动选中广告轨。
+    const domLans = new Set(
+      Array.from(document.querySelectorAll<HTMLElement>('.bpx-player-ctrl-subtitle-language-item[data-lan]'))
+        .map((el) => el.dataset.lan || '')
+        .filter(Boolean),
+    );
+    const visibleInPlayer = (lan: string): boolean => {
+      if (!domLans.size) return true;
+      const base = lan.replace(/^ai-/, '');
+      return domLans.has(lan) || domLans.has(`ai-${lan}`) || domLans.has(base) || domLans.has(`ai-${base}`);
+    };
+    if (pageKey() !== key) {
+      ctx?.log('[bilibili] 页面已切换，丢弃本次扫描结果', key);
+      return;
+    }
+    items = chosen.items.map((it) => ({ ...it, unavailable: it.unavailable || !visibleInPlayer(it.lan) }));
+    itemsFor = { key, bvid, cid };
     notice = items.length ? undefined : '未发现文本字幕（AI 字幕需要登录；硬字幕/直播不提供）';
     scanKey = key;
+    const tracksSig = items.map((i) => `${i.lan}:${i.unavailable ? 1 : 0}`).join('|');
+    if (tracksSig !== lastTracksSig) {
+      lastTracksSig = tracksSig;
+      // 新页面没有可用字幕时，主动让引擎清空旧字幕，而不是等到刷新
+      if (!items.some((i) => !i.unavailable && i.subtitle_url)) ctx?.onPageEvent({ kind: 'tracks-changed' });
+    }
     ctx?.log(
       `[bilibili] 扫描 cid=${cid} bvid=${bvid} key=${key} endpoint=${chosen.source} wbi=${wbi.status} plain=${plainStatus} tracks=${items
-        .map((i) => `${i.lan}@${safeUrlLabel(i.subtitle_url || '')}`)
+        .map((i) => `${i.lan}${i.unavailable ? '!' : ''}@${safeUrlLabel(i.subtitle_url || '')}`)
+        .join(' | ')} dom=${domLans.size ? [...domLans].join(',') : '-'} details=${items
+        .map((i) => `${i.lan}(type=${i.type ?? '-'},ai=${i.ai_status ?? '-'},lock=${i.is_lock ?? '-'})`)
         .join(' | ')}`,
     );
   }
@@ -245,7 +295,8 @@ export function createBilibiliAdapter(): SiteAdapter {
 
   /** 扫描结果必须对应当前页面；页面键变化时强制重扫 */
   async function ensureFreshScan(): Promise<void> {
-    if (pageKey() !== scanKey || (!items.length && !notice)) await scan();
+    const key = pageKey();
+    if (key !== scanKey || !itemsFor || itemsFor.key !== key || (!items.length && !notice)) await scan();
   }
 
   function videoLabel(): string {
@@ -305,6 +356,7 @@ export function createBilibiliAdapter(): SiteAdapter {
     },
     async listTracks(): Promise<TrackInfo[]> {
       await ensureFreshScan();
+      if (!itemsFor || itemsFor.key !== pageKey()) throw new Error('字幕列表与当前视频不一致，请重试');
       const tracks: TrackInfo[] = items.map((it) => ({
         id: it.lan,
         lang: it.lan,
@@ -312,7 +364,7 @@ export function createBilibiliAdapter(): SiteAdapter {
         ai: isAI(it),
         kind: 'original',
         format: 'bili-json',
-        unavailable: !it.subtitle_url,
+        unavailable: Boolean(it.unavailable || !it.subtitle_url),
       }));
       // DOM 交叉验证：面板里有、接口没给的语言，标记为仅发现
       for (const el of Array.from(document.querySelectorAll<HTMLElement>('.bpx-player-ctrl-subtitle-language-item[data-lan]'))) {
@@ -325,6 +377,12 @@ export function createBilibiliAdapter(): SiteAdapter {
     },
     async loadDoc(trackId: string): Promise<LyricDoc> {
       await ensureFreshScan();
+      if (!itemsFor || itemsFor.key !== pageKey() || itemsFor.bvid !== bvid || itemsFor.cid !== cid) {
+        await scan();
+      }
+      if (!itemsFor || itemsFor.key !== pageKey() || itemsFor.bvid !== bvid || itemsFor.cid !== cid) {
+        throw new Error('字幕列表与当前视频不一致，请重试');
+      }
       const keyAtLoad = pageKey();
       const cidAtLoad = cid;
       const bvidAtLoad = bvid;
@@ -332,6 +390,7 @@ export function createBilibiliAdapter(): SiteAdapter {
       const artistAtLoad = artist;
       const it = items.find((x) => x.lan === trackId);
       if (!it) throw new Error(`未找到字幕轨道 ${trackId}，请重新扫描`);
+      if (it.unavailable) throw new Error('该字幕轨道未在 B 站播放器中列出（可能是未审核或隐藏的上传字幕）');
       if (!it.subtitle_url) throw new Error('该字幕轨道未提供下载地址（可能受登录或权限限制）');
       ctx?.log(`[bilibili] 加载字幕 track=${trackId} cid=${cidAtLoad} url=${safeUrlLabel(it.subtitle_url)}`);
       const r = await cdnFetch(fullUrl(it.subtitle_url));
@@ -341,9 +400,14 @@ export function createBilibiliAdapter(): SiteAdapter {
       if (pageKey() !== keyAtLoad) {
         throw new Error('页面已切换，字幕已失效，请重试');
       }
+      const media = findBiliVideo();
+      const duration = media && Number.isFinite(media.duration) ? media.duration : 0;
+      const lastTo = lines[lines.length - 1]?.to ?? 0;
+      if (!subtitleFitsDuration(lastTo, duration)) {
+        throw new Error(`字幕时长与当前视频不匹配（字幕 ${Math.round(lastTo)}s / 视频 ${Math.round(duration)}s），已忽略，可能是其他视频的字幕`);
+      }
       ctx?.log(`[bilibili] 解析完成 ${lines.length} 行`);
       activeTrackId = trackId;
-      const v = findBiliVideo();
       return createDoc({
         source: {
           kind: 'video',
@@ -363,7 +427,7 @@ export function createBilibiliAdapter(): SiteAdapter {
         meta: {
           title: titleAtLoad || `BV ${bvidAtLoad ?? ''}`,
           artist: artistAtLoad || '哔哩哔哩',
-          durationMs: v && Number.isFinite(v.duration) ? Math.round(v.duration * 1000) : undefined,
+          durationMs: media && Number.isFinite(media.duration) ? Math.round(media.duration * 1000) : undefined,
         },
         lines,
       });

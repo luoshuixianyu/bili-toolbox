@@ -6,7 +6,7 @@ export default defineConfig({
     name: '哔哩工具箱',
     short_name: 'BiliToolbox',
     description: '模块化浏览器工具箱：字幕桥接（B 站 / YouTube / 通用视频）、播放增强等。',
-    version: '0.3.0',
+    version: '0.3.1',
     permissions: ['storage', 'activeTab', 'scripting', 'sidePanel'],
     host_permissions: [
       'https://www.bilibili.com/*',

@@ -171,6 +171,7 @@ export function SidePanel() {
                 disabled={!tracks.length}
               >
                 {!tracks.length && <option value="">未发现字幕轨道</option>}
+                <option value="__none__">不使用字幕</option>
                 {tracks.map((t) => (
                   <option key={t.id} value={t.id} disabled={t.unavailable}>
                     {t.label} ({t.lang}){t.ai ? ' · AI' : ''}
