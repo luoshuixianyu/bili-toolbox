@@ -432,10 +432,10 @@ html[data-theme='light'] body.overlay-body {
   border-color: rgba(0, 0, 0, 0.08);
   color: #1b2030;
 }
-.ov-close,
 .ov-theme {
   position: absolute;
   top: 6px;
+  right: 8px;
   z-index: 2;
   width: 24px;
   height: 24px;
@@ -452,13 +452,6 @@ html[data-theme='light'] body.overlay-body {
   line-height: 1;
   cursor: pointer;
 }
-.ov-close {
-  right: 8px;
-}
-.ov-theme {
-  right: 40px;
-}
-.ov-close:hover,
 .ov-theme:hover {
   opacity: 1;
   background: rgba(127, 127, 127, 0.18);

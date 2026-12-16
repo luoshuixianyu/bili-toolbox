@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ContentStatus, LineView } from '../lib/messaging/protocol';
 import { formatTime, overlayTheme, useStorage } from './hooks';
 
@@ -13,13 +13,11 @@ interface OverlayState {
 interface OverlayProps {
   /** Document PiP 窗口：计时器与主题写在该窗口的 document 上 */
   hostWindow?: Window;
-  /** 提供时只关闭 PiP 窗口，不走标签页/浏览器窗口兜底 */
-  onClose?: () => void;
 }
 
 const EMPTY: OverlayState = { status: null, lines: null, activeLine: -1, url: '', tabId: -1 };
 
-export function Overlay({ hostWindow, onClose }: OverlayProps = {}) {
+export function Overlay({ hostWindow }: OverlayProps = {}) {
   const [state, setState] = useState<OverlayState>(EMPTY);
   const [theme, setTheme] = useStorage(overlayTheme);
   const timerHost = hostWindow ?? window;
@@ -54,31 +52,6 @@ export function Overlay({ hostWindow, onClose }: OverlayProps = {}) {
     }
   }, [theme, hostWindow]);
 
-  const closeOverlay = useCallback(() => {
-    if (onClose) {
-      onClose();
-      return;
-    }
-    try {
-      window.close();
-    } catch {
-      // 普通标签页中脚本无权关闭窗口，走下面的扩展 API 兜底
-    }
-    // window.close() 成功时页面已卸载，定时器不会执行
-    window.setTimeout(() => {
-      if (typeof chrome === 'undefined' || !chrome.tabs?.getCurrent) return;
-      chrome.tabs
-        .getCurrent()
-        .then((tab) => {
-          if (tab?.id != null) return chrome.tabs.remove(tab.id);
-          return chrome.windows.getCurrent().then((win) => {
-            if (win?.id != null) return chrome.windows.remove(win.id);
-          });
-        })
-        .catch(() => undefined);
-    }, 60);
-  }, [onClose]);
-
   const status = state.status;
   const lines = state.lines ?? [];
   const index = state.activeLine;
@@ -98,9 +71,6 @@ export function Overlay({ hostWindow, onClose }: OverlayProps = {}) {
         aria-label="切换底色"
       >
         {light ? '☾' : '☀'}
-      </button>
-      <button className="ov-close" onClick={closeOverlay} title="关闭悬浮窗" aria-label="关闭悬浮窗">
-        ×
       </button>
 
       <main className="ov-stage">

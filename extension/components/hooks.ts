@@ -68,19 +68,54 @@ export function useSettings() {
 
 // ---------------------------------------------------------------- 当前标签页
 
+/** 扩展页、浏览器内置页不作为侧栏目标 */
+function isInternalUrl(raw: string): boolean {
+  return /^(chrome|edge|brave|opera|vivaldi|about|chrome-extension|edge-extension):/i.test(raw);
+}
+
 export function useActiveTab(): number | null {
   const [tabId, setTabId] = useState<number | null>(null);
   useEffect(() => {
-    const sync = () => {
-      void chrome.tabs.query({ active: true, lastFocusedWindow: true }).then((tabs) => setTabId(tabs[0]?.id ?? null));
+    let disposed = false;
+    const apply = (tabs: chrome.tabs.Tab[]) => {
+      if (disposed) return;
+      const tab = tabs[0];
+      if (!tab || tab.id === undefined) return;
+      // 浏览器悬浮窗（chrome-extension://…/overlay.html）会成为 lastFocusedWindow 的活动标签；
+      // 它不是侧栏目标，保留上一个视频标签。
+      if (isInternalUrl(tab.url ?? '')) return;
+      setTabId(tab.id);
     };
-    sync();
-    const onActivated = () => sync();
+    const sync = async () => {
+      try {
+        const win = await chrome.windows.getCurrent();
+        if (win?.id !== undefined) {
+          apply(await chrome.tabs.query({ active: true, windowId: win.id }));
+          return;
+        }
+      } catch {
+        /* 回退到 lastFocusedWindow */
+      }
+      try {
+        apply(await chrome.tabs.query({ active: true, lastFocusedWindow: true }));
+      } catch {
+        /* ignore */
+      }
+    };
+    void sync();
+    const onActivated = () => void sync();
+    const onUpdated = () => void sync();
+    const onRemoved = (removedId: number) => {
+      setTabId((prev) => (prev === removedId ? null : prev));
+    };
     chrome.tabs.onActivated.addListener(onActivated);
-    chrome.tabs.onUpdated.addListener(onActivated);
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.onRemoved.addListener(onRemoved);
     return () => {
+      disposed = true;
       chrome.tabs.onActivated.removeListener(onActivated);
-      chrome.tabs.onUpdated.removeListener(onActivated);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.tabs.onRemoved.removeListener(onRemoved);
     };
   }, []);
   return tabId;
@@ -141,6 +176,17 @@ export function useBridgeView(tabId: number | null) {
       return 'dead';
     }
     try {
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      if (!tab) {
+        setView({ tabId, status: null, lines: null, activeLine: -1, url: '', cleaner: null });
+        setError('当前标签页已关闭，请切回视频标签页');
+        return 'dead';
+      }
+      if (isInternalUrl(tab.url ?? '')) {
+        setView({ tabId, status: null, lines: null, activeLine: -1, url: '', cleaner: null });
+        setError('当前是扩展或浏览器内置页面，请切回视频标签页');
+        return 'dead';
+      }
       const reply = (await chrome.tabs.sendMessage(tabId, { type: 'get-state', tabId })) as StateReplyOk | StateReplyErr | undefined;
       if (reply?.ok) {
         setView({ tabId, status: reply.status, lines: reply.lines, activeLine: reply.activeLine, url: reply.url, cleaner: reply.cleaner ?? null });
@@ -165,6 +211,10 @@ export function useBridgeView(tabId: number | null) {
     try {
       const first = await query();
       if (first === 'ok') return '已刷新';
+
+      const targetTab = await chrome.tabs.get(tabId).catch(() => null);
+      if (!targetTab) return '当前标签页已关闭，请切回视频标签页';
+      if (isInternalUrl(targetTab.url ?? '')) return '当前是扩展或浏览器内置页面，请切回视频标签页';
 
       let injected = false;
       try {
