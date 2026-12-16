@@ -18,4 +18,8 @@ notes/
 README.local.md
 CLAUDE.md
 
+# 本地热更新中的托盘二进制
+hub/BiliHubTray.old.exe
+hub/BiliHubTray.new.exe
+
 # 注意：dist/ 与 hub/BiliHubTray.exe 按第一个版本需要提交，勿忽略

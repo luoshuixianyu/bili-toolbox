@@ -111,6 +111,8 @@ function createServer(config, opts) {
     lastEvent: null
   };
   const host = new AdapterHost(config, log);
+  let lyricWindowSeq = 0;
+  let lyricWindowAction = 'show';
 
   function snapshot() {
     return core.buildSnapshot(state.set, state.clock, {
@@ -241,13 +243,45 @@ function createServer(config, opts) {
     if (req.method === 'GET' && pathname === '/api/health') {
       return sendJson(res, 200, {
         ok: true,
-        version: '0.4.0',
+        version: '0.5.0',
         uptimeSec: Math.round(process.uptime()),
         hasSubtitle: Boolean(state.set),
         lastPushAt: state.lastPushAt,
         clockAgeMs: state.lastPushAt ? Date.now() - state.lastPushAt : null,
         adapters: host.status()
       });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/now') {
+      // 轻量快照：供托盘原生歌词窗轮询，避免每次拉取完整字幕列表
+      const s = snapshot();
+      return sendJson(res, 200, {
+        hasSubtitle: s.hasSubtitle,
+        title: s.title,
+        artist: s.artist,
+        line: s.line ? { from: s.line.from, to: s.line.to, text: s.line.text } : null,
+        prev: s.prev,
+        next: s.next,
+        translation: s.translation,
+        paused: s.paused,
+        t: s.t,
+        durationMs: s.durationMs,
+        serverTime: s.serverTime,
+        windowSeq: lyricWindowSeq,
+        windowAction: lyricWindowAction
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/lyric-window') {
+      let msg;
+      try { msg = await readBody(req); } catch (e) { return sendJson(res, 400, { ok: false, error: e.message }); }
+      const action = msg && msg.action;
+      if (action !== 'show' && action !== 'hide' && action !== 'toggle') {
+        return sendJson(res, 400, { ok: false, error: 'action 必须是 show / hide / toggle' });
+      }
+      lyricWindowSeq += 1;
+      lyricWindowAction = action;
+      return sendJson(res, 200, { ok: true, seq: lyricWindowSeq, action });
     }
 
     if (req.method === 'GET' && pathname === '/api/state') {

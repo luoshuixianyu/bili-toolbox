@@ -36,6 +36,7 @@ export function SidePanel() {
   const { settings, update } = useSettings();
   const { openOverlay } = useOverlayWindow();
   const [overlayMsg, setOverlayMsg] = useState('');
+  const [desktopMsg, setDesktopMsg] = useState('');
   const [healMsg, setHealMsg] = useState('');
   const [activeModule, setActiveModule] = useState('subtitles');
   const [enableMsg, setEnableMsg] = useState('');
@@ -94,6 +95,20 @@ export function SidePanel() {
     setEnableMsg(msg);
     if (!msg) setTimeout(() => void refresh(), 600);
   }, [tabId, tabUrl, view?.url, refresh]);
+
+  const wakeDesktopLyric = useCallback(async () => {
+    try {
+      const res = await fetch(`${endpoint.replace(/\/+$/, '')}/api/lyric-window`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'show' }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setDesktopMsg('已唤醒桌面歌词窗');
+    } catch {
+      setDesktopMsg('后端未运行，请先启动托盘程序 BiliHubTray');
+    }
+  }, [endpoint]);
 
   const activeLineText = (view?.activeLine ?? -1) >= 0 ? (lines[view!.activeLine]?.text ?? '') : '';
   const activeTranslation = (view?.activeLine ?? -1) >= 0 ? lines[view!.activeLine]?.translation : '';
@@ -163,6 +178,7 @@ export function SidePanel() {
             {healMsg && <div className="tb-notice warn">{healMsg}</div>}
             {enableMsg && <div className="tb-notice warn">{enableMsg}</div>}
             {overlayMsg && <div className="tb-notice warn">{overlayMsg}</div>}
+            {desktopMsg && <div className="tb-notice">{desktopMsg}</div>}
             <div className="tb-controls">
               <select
                 className="tb-select"
@@ -257,8 +273,14 @@ export function SidePanel() {
             >
               打开悬浮窗
             </button>
-            <button className="tb-btn" onClick={() => chrome.tabs.create({ url: chrome.runtime.getURL('overlay.html') })}>
-              独立窗口
+            <button
+              className="tb-btn"
+              onClick={() => {
+                void wakeDesktopLyric();
+              }}
+              title="唤醒托盘置顶歌词窗（需后端运行）"
+            >
+              桌面歌词窗
             </button>
           </footer>
         </>

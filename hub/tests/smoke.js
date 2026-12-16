@@ -260,6 +260,27 @@ async function main() {
   assert.strictEqual(state.state.t, 4.0);
   console.log('  ✓ GET /api/state（完整快照）');
 
+  const now = await get('/api/now');
+  assert.strictEqual(now.hasSubtitle, true);
+  assert.strictEqual(now.line.text, '从 B 站页面读取字幕列表');
+  assert.strictEqual(now.prev, '字幕桥接已启动');
+  assert.ok(typeof now.serverTime === 'number');
+  assert.strictEqual(now.windowSeq, 0);
+  console.log('  ✓ GET /api/now（托盘歌词窗轻量快照）');
+
+  const winRes = await fetch(base + '/api/lyric-window', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'show' }),
+  });
+  const win = await winRes.json();
+  assert.strictEqual(win.ok, true);
+  assert.strictEqual(win.seq, 1);
+  const now2 = await get('/api/now');
+  assert.strictEqual(now2.windowSeq, 1);
+  assert.strictEqual(now2.windowAction, 'show');
+  console.log('  ✓ POST /api/lyric-window → /api/now 唤醒序列');
+
   const health = await get('/api/health');
   assert.strictEqual(health.ok, true);
   assert.ok(Array.isArray(health.adapters));

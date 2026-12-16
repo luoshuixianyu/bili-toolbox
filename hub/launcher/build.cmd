@@ -13,6 +13,7 @@ set OUT=%~dp0..\BiliHubTray.exe
   /out:"%OUT%" ^
   /r:"%FW%\System.dll" ^
   /r:"%FW%\System.Core.dll" ^
+  /r:"%FW%\System.Web.Extensions.dll" ^
   /r:"%FW%\System.Windows.Forms.dll" ^
   /r:"%FW%\System.Drawing.dll" ^
   "%~dp0BiliHubTray.cs"
