@@ -73,40 +73,99 @@ function isInternalUrl(raw: string): boolean {
   return /^(chrome|edge|brave|opera|vivaldi|about|chrome-extension|edge-extension):/i.test(raw);
 }
 
+function isUsableTabUrl(raw: string): boolean {
+  return /^https?:\/\//i.test(raw) && !isInternalUrl(raw);
+}
+
+function isVideoTabUrl(raw: string): boolean {
+  return /^https?:\/\/(?:[^/]+\.)?(bilibili\.com\/(?:video|bangumi\/play|list\/watchlater)|youtube\.com\/(?:watch|shorts)|youtu\.be\/)/i.test(raw);
+}
+
 export function useActiveTab(): number | null {
   const [tabId, setTabId] = useState<number | null>(null);
+  const lastGoodTabId = useRef<number | null>(null);
   useEffect(() => {
     let disposed = false;
-    const apply = (tabs: chrome.tabs.Tab[]) => {
-      if (disposed) return;
-      const tab = tabs[0];
-      if (!tab || tab.id === undefined) return;
-      // 浏览器悬浮窗（chrome-extension://…/overlay.html）会成为 lastFocusedWindow 的活动标签；
-      // 它不是侧栏目标，保留上一个视频标签。
-      if (isInternalUrl(tab.url ?? '')) return;
+
+    const adopt = (tab: chrome.tabs.Tab | null | undefined): boolean => {
+      if (disposed || !tab || tab.id === undefined) return false;
+      const url = tab.url ?? '';
+      if (!url || !isUsableTabUrl(url)) return false;
+      lastGoodTabId.current = tab.id;
       setTabId(tab.id);
+      return true;
     };
+
+    const tryLastGood = async (): Promise<boolean> => {
+      const id = lastGoodTabId.current;
+      if (id === null) return false;
+      const tab = await chrome.tabs.get(id).catch(() => null);
+      if (tab && adopt(tab)) return true;
+      lastGoodTabId.current = null;
+      return false;
+    };
+
+    const fromBackground = async (): Promise<boolean> => {
+      try {
+        const reply = (await chrome.runtime.sendMessage({ type: 'get-state' })) as
+          | { ok?: boolean; tabId?: number }
+          | undefined;
+        if (!reply?.ok || typeof reply.tabId !== 'number' || reply.tabId < 0) return false;
+        const tab = await chrome.tabs.get(reply.tabId).catch(() => null);
+        return Boolean(tab && adopt(tab));
+      } catch {
+        return false;
+      }
+    };
+
+    const fromAllTabs = async (): Promise<boolean> => {
+      try {
+        const tabs = await chrome.tabs.query({});
+        const usable = tabs.filter((t) => t.id !== undefined && isUsableTabUrl(t.url ?? ''));
+        if (!usable.length) return false;
+        // 单视频场景：只有一个普通标签时直接采用
+        if (usable.length === 1) return adopt(usable[0]);
+        const videos = usable.filter((t) => isVideoTabUrl(t.url ?? ''));
+        const pool = videos.length ? videos : usable;
+        pool.sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0));
+        return adopt(pool[0]);
+      } catch {
+        return false;
+      }
+    };
+
+    const recover = async (): Promise<boolean> => {
+      if (await tryLastGood()) return true;
+      if (await fromBackground()) return true;
+      return fromAllTabs();
+    };
+
     const sync = async () => {
       try {
         const win = await chrome.windows.getCurrent();
         if (win?.id !== undefined) {
-          apply(await chrome.tabs.query({ active: true, windowId: win.id }));
-          return;
+          const tabs = await chrome.tabs.query({ active: true, windowId: win.id });
+          if (adopt(tabs[0])) return;
         }
       } catch {
         /* 回退到 lastFocusedWindow */
       }
       try {
-        apply(await chrome.tabs.query({ active: true, lastFocusedWindow: true }));
+        const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+        if (adopt(tabs[0])) return;
       } catch {
         /* ignore */
       }
+      await recover();
     };
+
     void sync();
     const onActivated = () => void sync();
     const onUpdated = () => void sync();
     const onRemoved = (removedId: number) => {
+      if (lastGoodTabId.current === removedId) lastGoodTabId.current = null;
       setTabId((prev) => (prev === removedId ? null : prev));
+      void recover();
     };
     chrome.tabs.onActivated.addListener(onActivated);
     chrome.tabs.onUpdated.addListener(onUpdated);
@@ -169,37 +228,76 @@ export function useBridgeView(tabId: number | null) {
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
   const healing = useRef(false);
+  const recovering = useRef(false);
+  const lastRecoveryAt = useRef(0);
+  const reloadedTabs = useRef<Map<number, number>>(new Map());
 
   const query = useCallback(async (): Promise<QueryOutcome> => {
     if (tabId === null || tabId < 0) {
       setError('请切换到视频标签页');
       return 'dead';
     }
-    try {
-      const tab = await chrome.tabs.get(tabId).catch(() => null);
-      if (!tab) {
-        setView({ tabId, status: null, lines: null, activeLine: -1, url: '', cleaner: null });
-        setError('当前标签页已关闭，请切回视频标签页');
-        return 'dead';
-      }
-      if (isInternalUrl(tab.url ?? '')) {
-        setView({ tabId, status: null, lines: null, activeLine: -1, url: '', cleaner: null });
-        setError('当前是扩展或浏览器内置页面，请切回视频标签页');
-        return 'dead';
-      }
-      const reply = (await chrome.tabs.sendMessage(tabId, { type: 'get-state', tabId })) as StateReplyOk | StateReplyErr | undefined;
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab) {
+      setError('当前标签页已关闭，正在寻找视频页…');
+      return 'dead';
+    }
+    const url = tab.url ?? '';
+    if (!url || isInternalUrl(url)) {
+      setError('当前是扩展或浏览器内置页面，请切回视频标签页');
+      return 'dead';
+    }
+
+    const applyReply = (reply: StateReplyOk | StateReplyErr | undefined): QueryOutcome => {
       if (reply?.ok) {
         setView({ tabId, status: reply.status, lines: reply.lines, activeLine: reply.activeLine, url: reply.url, cleaner: reply.cleaner ?? null });
         setError(null);
         return reply.status ? 'ok' : 'no-status';
       }
-      setView({ tabId, status: null, lines: null, activeLine: -1, url: '', cleaner: null });
       setError(reply?.reason ?? '内容脚本未响应');
       return 'dead';
+    };
+
+    try {
+      return applyReply(await chrome.tabs.sendMessage(tabId, { type: 'get-state', tabId }));
     } catch {
-      setView({ tabId, status: null, lines: null, activeLine: -1, url: '', cleaner: null });
-      setError('此页面未注入内容脚本（可能不是视频页，或内容脚本未加载）');
-      return 'dead';
+      // 内容脚本无响应：自动重注入 → 重试 → 必要时刷新一次
+      if (recovering.current || Date.now() - lastRecoveryAt.current < 5000) {
+        setError('内容脚本未响应，正在自动恢复…');
+        return 'dead';
+      }
+      recovering.current = true;
+      lastRecoveryAt.current = Date.now();
+      try {
+        setError('内容脚本未响应，正在自动恢复…');
+        try {
+          await chrome.scripting.executeScript({ target: { tabId }, files: ['content-scripts/content.js'] });
+        } catch {
+          /* 没有该站点权限时注入失败，继续尝试刷新 */
+        }
+        await new Promise((r) => setTimeout(r, 700));
+        try {
+          return applyReply(await chrome.tabs.sendMessage(tabId, { type: 'get-state', tabId }));
+        } catch {
+          /* 仍无响应 */
+        }
+
+        const lastReload = reloadedTabs.current.get(tabId) ?? 0;
+        if (isDeclaredVideoPage(url) && Date.now() - lastReload > 30000) {
+          reloadedTabs.current.set(tabId, Date.now());
+          setError('页面无响应，已自动刷新，正在恢复字幕…');
+          try {
+            await chrome.tabs.reload(tabId);
+          } catch {
+            /* ignore */
+          }
+          return 'dead';
+        }
+        setError('内容脚本未响应，请点「刷新」或切回视频页');
+        return 'dead';
+      } finally {
+        recovering.current = false;
+      }
     }
   }, [tabId]);
 
@@ -215,6 +313,7 @@ export function useBridgeView(tabId: number | null) {
       const targetTab = await chrome.tabs.get(tabId).catch(() => null);
       if (!targetTab) return '当前标签页已关闭，请切回视频标签页';
       if (isInternalUrl(targetTab.url ?? '')) return '当前是扩展或浏览器内置页面，请切回视频标签页';
+      if (Date.now() - lastRecoveryAt.current < 3000) return '正在自动恢复，请稍候…';
 
       let injected = false;
       try {

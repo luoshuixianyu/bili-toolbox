@@ -1,6 +1,6 @@
 # 哔哩工具箱
 
-浏览器扩展 + 本地网关 + 桌面歌词窗：为 B 站、YouTube 与普通网页视频提供字幕同步、悬浮歌词，以及 B 站合集顺序/倒放播放。当前版本 **v0.5.0**。
+浏览器扩展 + 本地网关 + 桌面歌词窗：为 B 站、YouTube 与普通网页视频提供字幕同步、悬浮歌词，以及 B 站合集顺序/倒放播放。当前版本 **v0.5.1**。
 
 - 扩展：WXT + React + TypeScript（Manifest V3，Chrome / Edge）
 - 本地网关：Node 零依赖，可选
@@ -49,7 +49,7 @@ cd launcher && build.cmd
 
 ## 版本与反馈
 
-当前版本 **v0.5.0**，更新见 [Releases](https://github.com/luoshuixianyu/bili-toolbox/releases)；问题与建议请提交到 [Issues](https://github.com/luoshuixianyu/bili-toolbox/issues)。
+当前版本 **v0.5.1**，更新见 [Releases](https://github.com/luoshuixianyu/bili-toolbox/releases)；问题与建议请提交到 [Issues](https://github.com/luoshuixianyu/bili-toolbox/issues)。
 
 ## 隐私与安全
 
