@@ -21,6 +21,8 @@ export interface BridgeSettings {
   langPriority: string[];
   /** 优先人工字幕 */
   preferHuman: boolean;
+  /** 清理字幕中的音符符号（♪ ♫ 🎵 等），默认关闭 */
+  stripMusicNotes: boolean;
 }
 
 export interface ContentStatus extends AdapterStatus {
@@ -126,6 +128,7 @@ export const DEFAULT_SETTINGS: BridgeSettings = {
   offsetMs: 0,
   langPriority: ['zh-CN', 'zh-Hans', 'ai-zh', 'zh', 'en-US', 'en'],
   preferHuman: false,
+  stripMusicNotes: false,
 };
 
 /** 后端地址留空时使用的默认网关 */

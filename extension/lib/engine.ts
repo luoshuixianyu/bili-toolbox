@@ -5,8 +5,9 @@
  *       每帧计算当前行 + 推送后端 + 上报后台。
  * 模块边界清晰，后续任何「新功能模块」都可以复用引擎或像它一样独立挂载。
  */
-import type { LyricDoc, TrackInfo } from './lyric/types';
+import type { LyricDoc, LyricLine, TrackInfo } from './lyric/types';
 import { sourceMatchesMedia } from './lyric/types';
+import { stripMusicNotes } from './lyric/text';
 import { buildSnapshot, type PlaybackClock } from './lyric/timeline';
 import { effectiveEndpoint, type ContentStatus, type LineView } from './messaging/protocol';
 import { adapterRegistry, type SiteAdapter } from './capture/adapters';
@@ -15,7 +16,7 @@ import type { MediaIdentity } from './capture/raw-signal';
 import { PushClient } from './bridge/push-client';
 
 export interface EngineOptions {
-  settings: { offsetMs: number; pushEnabled: boolean; endpoint: string; token: string; pushIntervalMs: number; langPriority: string[]; preferHuman: boolean };
+  settings: { offsetMs: number; pushEnabled: boolean; endpoint: string; token: string; pushIntervalMs: number; langPriority: string[]; preferHuman: boolean; stripMusicNotes: boolean };
   reportStatus: (status: ContentStatus) => void;
   reportDoc: (docId: string, lines: LineView[]) => void;
   reportLine: (msg: { docId: string; index: number; t: number; paused: boolean; line: LineView | null; prev: string | null; next: string | null }) => void;
@@ -28,6 +29,8 @@ export class SubtitleEngine {
   private pushClient: PushClient | null = null;
   private detach: (() => void) | null = null;
   private doc: LyricDoc | null = null;
+  /** 适配器加载的原始字幕，用于开关切换时恢复/重新清理文本 */
+  private rawDoc: LyricDoc | null = null;
   private tracks: TrackInfo[] = [];
   private clock: PlaybackClock = { t: 0, paused: true, rate: 1, durationMs: 0, seq: 0 };
   private activeTrackId: string | null = null;
@@ -42,6 +45,8 @@ export class SubtitleEngine {
   private muted = false;
   /** 当前会话是否已向网关推送过字幕（用于换视频/无字幕时精确清场） */
   private hubSessionActive = false;
+  /** 网关连接状态：用于在网关（重）上线后补发当前字幕，解决桌面歌词窗首次不同步 */
+  private net: 'unknown' | 'online' | 'offline' = 'unknown';
   private seq = 0;
 
   constructor(private readonly opts: EngineOptions) {}
@@ -125,8 +130,37 @@ export class SubtitleEngine {
   }
 
   updateSettings(settings: EngineOptions['settings']): void {
+    const flagChanged = this.opts.settings.stripMusicNotes !== settings.stripMusicNotes;
     this.opts.settings = settings;
-    if (this.doc) this.rebuildPushClient();
+    if (!this.doc) return;
+    this.rebuildPushClient();
+    if (!flagChanged || !this.rawDoc) return;
+
+    // 播放中切换“清理音符”：只重算文本，时间轴与轨道保持不变
+    this.doc = this.cleanDoc(this.rawDoc);
+    this.lastReportedIndex = -2;
+    this.lastReportAt = 0;
+    this.reportDoc(this.doc.id, this.doc.lines.map((l, index) => ({ index, from: l.from, to: l.to, text: l.text, translation: l.translation })));
+    this.reportStatus();
+    if (this.pushClient?.enabled && settings.pushEnabled) {
+      const id = this.adapter?.getIdentity();
+      void this.pushClient.pushDoc(this.doc, this.clock, id ? { site: this.adapter!.id, ...id } : null).then((r) => {
+        if (r.ok) this.hubSessionActive = true;
+      });
+    }
+  }
+
+  /** 根据设置清理字幕文本；只改 text/译文/词级文本，不动时间字段 */
+  private cleanDoc(doc: LyricDoc): LyricDoc {
+    if (!this.opts.settings.stripMusicNotes) return doc;
+    const cleanLine = (line: LyricLine): LyricLine => {
+      const clean: LyricLine = { ...line, text: stripMusicNotes(line.text) };
+      if (line.translation !== undefined) clean.translation = stripMusicNotes(line.translation);
+      if (line.romanization !== undefined) clean.romanization = stripMusicNotes(line.romanization);
+      if (line.words) clean.words = line.words.map((w) => ({ ...w, text: stripMusicNotes(w.text) }));
+      return clean;
+    };
+    return { ...doc, lines: doc.lines.map(cleanLine) };
   }
 
   async refreshTracks(preferredId?: string): Promise<void> {
@@ -191,16 +225,17 @@ export class SubtitleEngine {
         return;
       }
       this.mismatchRetried = false;
-      this.doc = doc;
+      this.rawDoc = doc;
+      this.doc = this.cleanDoc(doc);
       this.activeTrackId = trackId;
       this.lastReportedIndex = -2;
-      this.opts.log('[engine] 字幕就绪', doc.id, doc.lines.length, '行');
-      this.reportDoc(doc.id, doc.lines.map((l, index) => ({ index, from: l.from, to: l.to, text: l.text, translation: l.translation })));
+      this.opts.log('[engine] 字幕就绪', this.doc.id, this.doc.lines.length, '行');
+      this.reportDoc(this.doc.id, this.doc.lines.map((l, index) => ({ index, from: l.from, to: l.to, text: l.text, translation: l.translation })));
       this.rebuildPushClient();
       if (this.pushClient?.enabled && this.opts.settings.pushEnabled) {
         const r = await this.pushClient.pushLanguages(this.tracks);
         this.opts.log('[engine] 推送轨道列表', r.ok ? 'ok' : r.error);
-        if (doc) await this.pushClient.pushDoc(doc, this.clock, this.adapter.getIdentity() ? { site: this.adapter.id, ...this.adapter.getIdentity()! } : null);
+        await this.pushClient.pushDoc(this.doc, this.clock, this.adapter.getIdentity() ? { site: this.adapter.id, ...this.adapter.getIdentity()! } : null);
         this.hubSessionActive = true;
       }
       this.reportStatus();
@@ -294,7 +329,34 @@ export class SubtitleEngine {
         this.pushState.ok = r.ok;
         this.pushState.lastError = r.ok ? null : (r.error ?? null);
         this.pushState.lastPushedAt = Date.now();
+        this.noteGatewayConnectivity(r.ok);
       });
+    }
+  }
+
+  /** 网关从离线转为在线时补发当前字幕（或清空残留），让桌面歌词窗首次即可同步 */
+  private noteGatewayConnectivity(online: boolean): void {
+    const was = this.net;
+    this.net = online ? 'online' : 'offline';
+    if (was === 'offline' && online) this.resyncDoc();
+  }
+
+  private resyncDoc(): void {
+    this.opts.log('[engine] 网关重新在线，重新同步当前字幕');
+    if (!this.pushClient?.enabled || !this.opts.settings.pushEnabled) return;
+    const doc = this.doc;
+    if (doc) {
+      const id = this.adapter?.getIdentity();
+      void this.pushClient
+        .pushLanguages(this.tracks)
+        .then(() => this.pushClient!.pushDoc(doc, this.clock, id ? { site: this.adapter!.id, ...id } : null))
+        .then((r) => {
+          if (r.ok) this.hubSessionActive = true;
+          else this.opts.log('[engine] 重新同步字幕失败', r.error);
+        });
+    } else {
+      // 当前无字幕：清掉网关可能残留的上一条歌词
+      this.endHubSession(true);
     }
   }
 
@@ -305,6 +367,7 @@ export class SubtitleEngine {
   /** 丢弃当前字幕文档，并通知内容脚本清空 lines（复用 doc 消息，协议不变） */
   private dropDoc(): void {
     this.doc = null;
+    this.rawDoc = null;
     this.activeTrackId = null;
     this.lastReportedIndex = -2;
     this.lastReportAt = 0;

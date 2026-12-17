@@ -108,6 +108,14 @@ export function Options() {
             onChange={(e) => setDraft({ ...draft, offsetMs: Number(e.target.value) || 0 })}
           />
         </label>
+        <label className="tb-check">
+          <input
+            type="checkbox"
+            checked={draft.stripMusicNotes}
+            onChange={(e) => setDraft({ ...draft, stripMusicNotes: e.target.checked })}
+          />
+          清理字幕中的音符符号（♪ ♫ 🎵 等，不改变时间轴）
+        </label>
       </section>
 
       <section className="tb-card">
