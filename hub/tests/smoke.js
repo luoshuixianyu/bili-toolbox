@@ -352,6 +352,64 @@ async function main() {
   assert.strictEqual(health2.hasSubtitle, false);
   console.log('  ✓ POST /api/push end → /v1/lyric 返回 null');
 
+  const select = (id) => fetch(base + '/api/sources', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id })
+  });
+  const doc = (sessionId, t) => post({ sessionId, type: 'subtitle', payload: { ...sample, title: sessionId }, clock: { t, paused: false } });
+  const tick = (sessionId, t, paused = false) => post({ sessionId, type: 'clock', clock: { t, paused } });
+  const end = (sessionId) => post({ sessionId, type: 'end' });
+  await doc('A', 1);
+  await doc('B', 4);
+  await post({ type: 'languages', sessionId: 'B', languages: ['en'] });
+  await tick('A', 1.5);
+  await tick('B', 5);
+  assert.strictEqual((await get('/api/now')).t, 1.5);
+  assert.deepStrictEqual(app.state.languages, []);
+  await tick('A', 2, true);
+  assert.strictEqual((await get('/api/now')).title, 'B');
+  assert.deepStrictEqual(app.state.languages, ['en']);
+  assert.strictEqual((await select('A')).status, 200);
+  await tick('B', 6);
+  assert.strictEqual((await get('/api/now')).t, 2);
+  await end('B');
+  assert.strictEqual((await get('/api/sources')).locked, 'A');
+  await doc('B', 8);
+  await select(null);
+  assert.strictEqual((await get('/api/now')).t, 8);
+  await select('B');
+  await end('B');
+  assert.strictEqual((await get('/api/sources')).locked, null);
+  assert.strictEqual((await get('/api/now')).title, 'A');
+  assert.strictEqual((await select('B')).status, 404);
+  assert.strictEqual((await tick('B', 9)).needsSubtitle, true);
+  assert.strictEqual((await get('/api/sources')).sources.length, 1);
+  await end('A');
+  assert.strictEqual((await get('/api/now')).hasSubtitle, false);
+  console.log('  ✓ 多来源独立进度、自动接管、锁定、关闭和迟到时钟');
+
+  // 同一份视频和标题来自不同页面，连续交错上报也不能混用进度。
+  const { createSources } = require('../gateway/sources');
+  const output = {};
+  const events = [];
+  const manager = createSources(output, event => events.push([event, output.clock.t]));
+  const send = (sessionId, t, type = 'clock') => manager.push({
+    sessionId, type, clock: { t, paused: false }
+  }, type === 'subtitle' ? set : null);
+  await send('first', 1, 'subtitle');
+  await send('second', 100, 'subtitle');
+  await send('third', 200, 'subtitle');
+  for (let i = 1; i <= 100; i++) {
+    await Promise.all([send('second', 100 + i / 10), send('first', i / 10), send('third', 200 + i / 10)]);
+  }
+  assert.strictEqual(events.length, 101);
+  assert(events.every(([, t]) => t <= 10));
+  await manager.select('third');
+  assert.strictEqual(output.clock.t, 210);
+  await manager.expire(Date.now() + 91000);
+  assert.deepStrictEqual(manager.list(), { active: null, locked: null, sources: [] });
+  assert.strictEqual(events.at(-1)[0], 'end');
+  console.log('  ✓ 同一视频三路并发、300 次交错推送和断线过期清理');
+
   if (typeof WebSocket === 'function') {
     const srv = np.createNowPlayingServer({ host: '127.0.0.1', port: 0 }, () => {});
     assert.strictEqual(await srv.start(), true);

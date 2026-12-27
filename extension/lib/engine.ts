@@ -26,6 +26,8 @@ export interface EngineOptions {
 export class SubtitleEngine {
   private adapter: SiteAdapter | null = null;
   private sampler: SignalSampler | null = null;
+  // 页面实例独立，即使两个标签页播放同一个 URL 也不会共用进度。
+  private readonly sessionId = 'tab-' + Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
   private pushClient: PushClient | null = null;
   private detach: (() => void) | null = null;
   private doc: LyricDoc | null = null;
@@ -96,7 +98,7 @@ export class SubtitleEngine {
   /** 页面关闭前清场：通知后端结束会话 */
   async shutdown(): Promise<void> {
     try {
-      await this.pushClient?.end();
+      if (this.opts.settings.pushEnabled) await this.pushClient?.end();
     } catch {
       /* best effort */
     }
@@ -130,11 +132,17 @@ export class SubtitleEngine {
   }
 
   updateSettings(settings: EngineOptions['settings']): void {
+    const old = this.opts.settings;
+    const changed = old.pushEnabled !== settings.pushEnabled || effectiveEndpoint(old) !== effectiveEndpoint(settings);
+    if (changed && old.pushEnabled) this.endHubSession();
     const flagChanged = this.opts.settings.stripMusicNotes !== settings.stripMusicNotes;
     this.opts.settings = settings;
     if (!this.doc) return;
     this.rebuildPushClient();
-    if (!flagChanged || !this.rawDoc) return;
+    if (!flagChanged || !this.rawDoc) {
+      if (changed && settings.pushEnabled) this.resyncDoc();
+      return;
+    }
 
     // 播放中切换“清理音符”：只重算文本，时间轴与轨道保持不变
     this.doc = this.cleanDoc(this.rawDoc);
@@ -251,7 +259,7 @@ export class SubtitleEngine {
     const s = this.opts.settings;
     const endpoint = effectiveEndpoint(s);
     this.pushClient = endpoint
-      ? new PushClient({ endpoint, token: s.token || undefined, sessionId: `tab-${location.href.slice(0, 40)}` })
+      ? new PushClient({ endpoint, token: s.token || undefined, sessionId: this.sessionId })
       : null;
     this.pushState.ok = Boolean(this.pushClient);
   }
@@ -305,7 +313,7 @@ export class SubtitleEngine {
     }
     this.seq += 1;
     if (!this.doc) {
-      // 尚无字幕：仍推送时钟（后端用于会话心跳）
+      // 尚无字幕，不参与网关来源选择
       return;
     }
     const snapshot = buildSnapshot(this.doc, clock, { offsetMs: this.opts.settings.offsetMs, serverTime: Date.now(), holdGaps: true });
@@ -329,6 +337,9 @@ export class SubtitleEngine {
         this.pushState.ok = r.ok;
         this.pushState.lastError = r.ok ? null : (r.error ?? null);
         this.pushState.lastPushedAt = Date.now();
+        if (r.needsSubtitle && this.net !== 'offline' && Date.now() - this.lastResync > 3000) {
+          this.resyncDoc();
+        }
         this.noteGatewayConnectivity(r.ok);
       });
     }
@@ -341,7 +352,9 @@ export class SubtitleEngine {
     if (was === 'offline' && online) this.resyncDoc();
   }
 
+  private lastResync = 0;
   private resyncDoc(): void {
+    this.lastResync = Date.now();
     this.opts.log('[engine] 网关重新在线，重新同步当前字幕');
     if (!this.pushClient?.enabled || !this.opts.settings.pushEnabled) return;
     const doc = this.doc;
@@ -395,6 +408,7 @@ export class SubtitleEngine {
     const adapterStatus = this.adapter?.getStatus();
     const status: ContentStatus = {
       ...(adapterStatus ?? { site: 'none', mediaFound: false, identityLabel: '-', tracks: [], activeTrackId: null }),
+      sessionId: this.opts.settings.pushEnabled && this.pushClient ? this.sessionId : undefined,
       url: location.href,
       mediaLabel: adapterStatus?.identityLabel ?? '-',
       activeTrackId: this.muted ? '__none__' : (adapterStatus?.activeTrackId ?? null),

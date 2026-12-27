@@ -181,6 +181,7 @@ function buildSnapshot(set, clock, extra, opts) {
     line: line ? { from: line.from, to: line.to, text: line.text } : null,
     translation,
     prev: set && idx > 0 ? set.lines[idx - 1].text : null,
+    next2: set && idx >= 0 && idx + 2 < set.lines.length ? set.lines[idx + 2].text : null,
     next: set && idx >= 0 && idx + 1 < set.lines.length ? set.lines[idx + 1].text : null,
     serverTime: Date.now()
   }, extra || {});

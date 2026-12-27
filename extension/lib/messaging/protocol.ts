@@ -26,6 +26,8 @@ export interface BridgeSettings {
 }
 
 export interface ContentStatus extends AdapterStatus {
+  /** 页面退出时供扩展后台兜底清理网关来源。 */
+  sessionId?: string;
   /** 内容脚本所在的标签页 URL */
   url: string;
   /** 当前媒体身份的人类可读描述 */

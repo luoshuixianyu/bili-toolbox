@@ -1,7 +1,8 @@
+import { PlaybackSources } from './PlaybackSources';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useActiveTab, useBridgeView, useSettings, formatTime } from './hooks';
 import { useOverlayWindow } from './useOverlayWindow';
-import { CleanerPanel } from './CleanerPanel';
+import { CleanerPanel, UnfollowConfirmation } from './CleanerPanel';
 import { TOOLBOX_MODULES } from '../lib/toolbox/modules';
 import { effectiveEndpoint, type BridgeSettings } from '../lib/messaging/protocol';
 
@@ -148,7 +149,10 @@ export function SidePanel() {
       </nav>
 
       {activeModule === 'cleaner' ? (
-        <CleanerPanel cleaner={view?.cleaner ?? null} onMode={(mode) => void setCollectionMode(mode)} />
+        <>
+          <CleanerPanel cleaner={view?.cleaner ?? null} onMode={(mode) => void setCollectionMode(mode)} />
+          <UnfollowConfirmation />
+        </>
       ) : activeModule !== 'subtitles' ? (
         <div className="tb-empty">
           <div className="tb-empty-title">该模块尚未开放</div>
@@ -158,6 +162,7 @@ export function SidePanel() {
         </div>
       ) : (
         <>
+          {settings.pushEnabled && <PlaybackSources endpoint={endpoint} key={endpoint} />}
           <section className="tb-card">
             <div className="tb-row">
               <Dot ok={Boolean(status)} />

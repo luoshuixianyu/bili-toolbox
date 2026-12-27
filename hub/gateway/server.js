@@ -20,6 +20,7 @@ const path = require('path');
 const { EventEmitter } = require('events');
 
 const core = require('../src/core');
+const { createSources } = require('./sources');
 const folia = require('../src/folia');
 const { AdapterHost } = require('../src/adapters');
 const { serveSilenceWav } = require('../src/silence-wav');
@@ -122,59 +123,36 @@ function createServer(config, opts) {
     }, { holdGaps: true });
   }
 
-  async function handlePush(msg) {
-    switch (msg.type) {
-      case 'languages': {
-        state.languages = Array.isArray(msg.languages) ? msg.languages : [];
-        state.lastPushAt = Date.now();
-        state.lastEvent = 'languages';
-        bus.emit('languages', state.languages);
-        return { ok: true, count: state.languages.length };
-      }
-      case 'subtitle': {
-        const set = core.normalizeSubtitle(msg.payload || msg);
-        if (!set.lines.length) return { ok: false, error: '字幕为空' };
-        state.set = set;
-        if (msg.clock) Object.assign(state.clock, msg.clock);
-        state.lastPushAt = Date.now();
-        state.lastEvent = 'subtitle';
-        log(`[网关] 收到字幕 ${set.id} · ${set.langDoc} · ${set.lines.length} 行`);
-        const snap = snapshot();
-        await host.onSubtitle(set, snap);
-        bus.emit('subtitle', snapshot());
-        return { ok: true, id: set.id, lines: set.lines.length, adapters: host.status() };
-      }
-      case 'clock': {
-        const c = msg.clock || msg;
-        state.clock = {
-          t: Number(c.t) || 0,
-          paused: Boolean(c.paused),
-          rate: Number(c.rate) || 1,
-          durationMs: Number(c.durationMs) || state.clock.durationMs || 0,
-          seq: Number(c.seq) || state.clock.seq + 1,
-          receivedAt: Date.now()
-        };
-        state.lastPushAt = Date.now();
-        state.lastEvent = 'clock';
-        const snap = snapshot();
-        host.onClock(snap);
-        bus.emit('clock', snap);
-        return { ok: true, t: state.clock.t, index: snap.index };
-      }
-      case 'end': {
-        state.lastEvent = 'end';
-        await host.onEnd();
-        const snap = snapshot();
-        bus.emit('end', snap);
-        state.set = null;
-        state.languages = [];
-        state.clock = { t: 0, paused: true, rate: 1, durationMs: 0, seq: 0, receivedAt: 0 };
-        bus.emit('state', snapshot());
-        return { ok: true };
-      }
-      default:
-        return { ok: false, error: '未知 type: ' + String(msg.type) };
+  const sources = createSources(state, async (event) => {
+    const snap = snapshot();
+    if (event === 'subtitle') {
+      bus.emit('languages', state.languages);
+      bus.emit('subtitle', snap);
+      await host.onSubtitle(state.set, snap);
+    } else if (event === 'clock') {
+      host.onClock(snap);
+      bus.emit('clock', snap);
+    } else if (event === 'languages') {
+      bus.emit('languages', state.languages);
+    } else if (event === 'end') {
+      bus.emit('end', snap);
+      bus.emit('state', snap);
+      await host.onEnd();
     }
+  });
+
+  async function handlePush(msg) {
+    if (!['subtitle', 'clock', 'languages', 'end'].includes(msg.type)) {
+      return { ok: false, error: '未知 type: ' + String(msg.type) };
+    }
+    const set = msg.type === 'subtitle' ? core.normalizeSubtitle(msg.payload || msg) : null;
+    if (set && !set.lines.length) return { ok: false, error: '字幕为空' };
+    const result = await sources.push(msg, set);
+    const s = result.source;
+    if (!s) return result;
+    if (set) return { ok: true, id: set.id, lines: set.lines.length, adapters: host.status() };
+    if (msg.type === 'languages') return { ok: true, count: s.languages.length };
+    return { ok: true, t: s.clock.t, index: core.findDisplayLineIndex(s.set.lines, s.clock.t) };
   }
 
   const server = http.createServer(async (req, res) => {
@@ -189,6 +167,23 @@ function createServer(config, opts) {
         'Access-Control-Max-Age': '600'
       });
       return res.end();
+    }
+
+    if (pathname === '/api/sources') {
+      // 来源列表包含其他标签页的标题，只向扩展和本地网关提供。
+      const origin = req.headers.origin;
+      if (origin && !origin.startsWith('chrome-extension://') && !origin.startsWith('moz-extension://')
+          && origin !== 'http://127.0.0.1:' + req.socket.localPort && origin !== 'http://localhost:' + req.socket.localPort) {
+        return sendJson(res, 403, { error: '来源不允许' });
+      }
+      if (req.method === 'GET') return sendJson(res, 200, sources.list());
+      if (req.method === 'POST') {
+        try {
+          const { id } = await readBody(req);
+          const result = await sources.select(id);
+          return result ? sendJson(res, 200, result) : sendJson(res, 404, { error: '来源已退出' });
+        } catch (e) { return sendJson(res, 400, { error: e.message }); }
+      }
     }
 
     if (req.method === 'POST' && pathname === '/api/push') {
@@ -243,7 +238,7 @@ function createServer(config, opts) {
     if (req.method === 'GET' && pathname === '/api/health') {
       return sendJson(res, 200, {
         ok: true,
-        version: '0.5.2',
+        version: '0.5.3',
         uptimeSec: Math.round(process.uptime()),
         hasSubtitle: Boolean(state.set),
         lastPushAt: state.lastPushAt,
@@ -262,6 +257,7 @@ function createServer(config, opts) {
         line: s.line ? { from: s.line.from, to: s.line.to, text: s.line.text } : null,
         prev: s.prev,
         next: s.next,
+        next2: s.next2,
         translation: s.translation,
         paused: s.paused,
         t: s.t,
@@ -320,6 +316,9 @@ function createServer(config, opts) {
 
   server.on('error', e => log('[网关] 服务错误：' + e.message));
 
+  const cleanup = setInterval(() => sources.expire(Date.now()).catch(e => log(e.message)), 5000);
+  cleanup.unref();
+  server.once('close', () => clearInterval(cleanup));
   return { server, bus, state, host, snapshot, handlePush };
 }
 

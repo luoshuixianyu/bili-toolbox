@@ -8,6 +8,11 @@
  */
 import type { ContentStatus, ExtMessage, LineView } from '../lib/messaging/protocol';
 
+import { DEFAULT_SETTINGS, effectiveEndpoint } from '../lib/messaging/protocol';
+import { PushClient } from '../lib/bridge/push-client';
+import { ensureUnfollowGuard } from '../lib/cleaner/unfollow-install';
+import { supportsUnfollow } from '../lib/cleaner/unfollow';
+
 interface TabState {
   status: ContentStatus | null;
   docId: string | null;
@@ -19,6 +24,19 @@ interface TabState {
 
 const tabs = new Map<number, TabState>();
 
+// 关闭整个窗口时，Edge 可能取消 pagehide 中的请求。按页面 ID 补发，网关允许重复 end。
+const pageSessions = new Map<number, string>();
+
+async function releaseSession(tabId: number) {
+  const sessionId = pageSessions.get(tabId);
+  pageSessions.delete(tabId);
+  if (!sessionId) return;
+  const stored = await chrome.storage.local.get('bridge-settings');
+  const settings = { ...DEFAULT_SETTINGS, ...(stored['bridge-settings'] as Partial<typeof DEFAULT_SETTINGS> | undefined) };
+  if (!settings.pushEnabled) return;
+  await new PushClient({ sessionId, endpoint: effectiveEndpoint(settings), token: settings.token }).end();
+}
+
 function blank(url = ''): TabState {
   return { status: null, docId: null, lines: null, activeLine: -1, url, updatedAt: Date.now() };
 }
@@ -27,8 +45,14 @@ export default defineBackground(() => {
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined);
 
   // MV3 SW 重启后 tabs 映射会丢失，仅作缓存；侧栏查询会向内容脚本兜底
-  chrome.tabs.onRemoved.addListener((tabId) => tabs.delete(tabId));
-  chrome.tabs.onUpdated.addListener((tabId, info) => {
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    tabs.delete(tabId);
+    void releaseSession(tabId).catch(() => undefined);
+  });
+  chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
+    if (info.status === 'complete' && tab.url?.startsWith('https://space.bilibili.com/') && supportsUnfollow(tab.url)) {
+      void ensureUnfollowGuard(tabId, tab.url).catch(() => { /* 侧栏显示访问错误 */ });
+    }
     if (info.status === 'loading') tabs.set(tabId, blank(info.url ?? ''));
   });
 
@@ -38,6 +62,11 @@ export default defineBackground(() => {
     if (msg.type === 'status') {
       if (tabId === undefined) return false;
       const t = tabs.get(tabId) ?? blank();
+      const id = msg.status.sessionId;
+      if (id && pageSessions.get(tabId) !== id) {
+        void releaseSession(tabId).catch(() => undefined);
+        pageSessions.set(tabId, id);
+      }
       t.status = msg.status;
       t.url = msg.status.url;
       t.updatedAt = Date.now();

@@ -16,6 +16,7 @@ export interface PushClientOptions {
 export interface PushResult {
   ok: boolean;
   status?: number;
+  needsSubtitle?: boolean;
   error?: string;
 }
 
@@ -44,9 +45,11 @@ export class PushClient {
         headers,
         body: JSON.stringify({ ...payload, sessionId: this.opts.sessionId }),
         signal: ctrl.signal,
+        keepalive: payload.type === 'end',
       });
       if (!res.ok) return { ok: false, status: res.status, error: `HTTP ${res.status}` };
-      return { ok: true, status: res.status };
+      const needsSubtitle = payload.type === 'clock' && (await res.json().catch(() => null))?.needsSubtitle === true;
+      return { ok: true, status: res.status, needsSubtitle };
     } catch (e) {
       return { ok: false, error: e instanceof Error && e.name === 'AbortError' ? '超时' : String(e) };
     } finally {

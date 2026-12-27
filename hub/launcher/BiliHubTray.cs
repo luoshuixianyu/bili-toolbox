@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Net;
 using System.Runtime.InteropServices;
@@ -89,8 +90,8 @@ namespace BiliHubTray
             ShowInTaskbar = false;
             WindowState = FormWindowState.Minimized;
 
-            BuildTray();
             _lyric = new LyricForm("http://127.0.0.1:" + _port + "/api/now", _log);
+            BuildTray();
             _log.Write("launcher", "托盘启动，hub=" + _hubDir + " port=" + _port);
 
             _startTimer = new System.Windows.Forms.Timer();
@@ -130,6 +131,7 @@ namespace BiliHubTray
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_lyricItem);
             _menu.Items.Add(_lockLyricItem);
+            _menu.Items.Add(_lyric.MakeLayoutMenu());
             _menu.Items.Add(_lightLyricItem);
             _menu.Items.Add(_closeLyricItem);
             _menu.Items.Add(openItem);
@@ -726,11 +728,18 @@ namespace BiliHubTray
 
         private readonly string _url;
         private readonly LogSink _log;
-        private readonly Label _prev;
-        private readonly Label _cur;
-        private readonly Label _next;
-        private readonly Label _trans;
-        private readonly Label _lockBtn;
+        private enum Arrangement { Center, Forward, Pair, Solo }
+        private Arrangement _arrangement;
+        // 展示模型与排版分离。副行只展示网关已有的内容，不发起翻译。
+        private sealed class Verse
+        {
+            public string Previous, Current, Next, Following, Secondary;
+        }
+        private Verse _verse;
+        private string _idle = "静候开场";
+        private readonly ToolTip _tip = new ToolTip();
+        private bool _hoverLock;
+        private Rectangle LockBox { get { return new Rectangle(ClientSize.Width - 43, 10, 32, 32); } }
         private readonly System.Threading.Timer _timer;
         private readonly string _configPath;
         private int _busy;
@@ -755,33 +764,20 @@ namespace BiliHubTray
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "BiliHubTray", "lyric-window.json");
 
-            _prev = MakeLabel(10.5f, FontStyle.Regular, Color.FromArgb(160, 164, 174));
-            _cur = MakeLabel(20f, FontStyle.Bold, Color.White);
-            _trans = MakeLabel(10f, FontStyle.Regular, Color.FromArgb(125, 211, 252));
-            _next = MakeLabel(10.5f, FontStyle.Regular, Color.FromArgb(130, 134, 144));
-            _lockBtn = new Label();
-            _lockBtn.AutoSize = false;
-            _lockBtn.TextAlign = ContentAlignment.MiddleCenter;
-            _lockBtn.Text = "锁定";
-            _lockBtn.Font = new Font("Microsoft YaHei", 9f, FontStyle.Regular);
-            _lockBtn.BackColor = Color.Transparent;
-            _lockBtn.Cursor = Cursors.Hand;
-            _lockBtn.Click += delegate { SetLocked(true); };
-
-            Controls.Add(_prev);
-            Controls.Add(_cur);
-            Controls.Add(_trans);
-            Controls.Add(_next);
-            Controls.Add(_lockBtn);
-            _trans.Visible = false;
-
-            Size = new Size(720, 142);
-            MinimumSize = new Size(320, 120);
-
+            MinimumSize = new Size(300, 116);
+            Size = new Size(700, 158);
+            SetStyle(ControlStyles.ResizeRedraw | ControlStyles.OptimizedDoubleBuffer, true);
             LoadConfig();
             ApplyTheme();
-            LayoutLabels();
-            _cur.Text = "等待播放…";
+            UpdateShape();
+            ContextMenuStrip menu = new ContextMenuStrip();
+            menu.Items.Add(MakeLayoutMenu());
+            ToolStripMenuItem light = new ToolStripMenuItem("浅色歌词窗", null, delegate { SetLight(!_light); });
+            menu.Opening += delegate { light.Checked = _light; };
+            menu.Items.Add(light);
+            menu.Items.Add("锁定歌词窗", null, delegate { SetLocked(true); });
+            menu.Items.Add("隐藏歌词窗", null, delegate { Hide(); });
+            ContextMenuStrip = menu;
             // 先创建句柄但不显示：隐藏状态下也要能收到扩展发来的唤醒请求
             CreateHandle();
             _timer = new System.Threading.Timer(Poll, null, 1000, 1000);
@@ -803,52 +799,147 @@ namespace BiliHubTray
             Close();
         }
 
-        private Label MakeLabel(float size, FontStyle style, Color color)
+        public ToolStripMenuItem MakeLayoutMenu()
         {
-            Label label = new Label();
-            label.AutoSize = false;
-            label.TextAlign = ContentAlignment.MiddleCenter;
-            label.BackColor = Color.Transparent;
-            label.ForeColor = color;
-            label.Font = new Font("Microsoft YaHei", size, style);
-            label.Cursor = Cursors.SizeAll;
-            label.MouseDown += BeginDrag;
-            return label;
+            ToolStripMenuItem menu = new ToolStripMenuItem("歌词排列");
+            string[] names = { "上一句 · 当前句 · 下一句", "当前句 · 后两句", "当前句 · 下一句", "仅当前句" };
+            for (int i = 0; i < names.Length; i++)
+            {
+                Arrangement mode = (Arrangement)i;
+                menu.DropDownItems.Add(names[i], null, delegate {
+                    _arrangement = mode;
+                    Invalidate();
+                    SaveBounds();
+                });
+            }
+            menu.DropDownOpening += delegate {
+                for (int i = 0; i < names.Length; i++)
+                    ((ToolStripMenuItem)menu.DropDownItems[i]).Checked = i == (int)_arrangement;
+            };
+            return menu;
         }
 
-        private void LayoutLabels()
+        private GraphicsPath Outline()
         {
-            if (_prev == null || _cur == null || _trans == null || _next == null || _lockBtn == null) return;
-            int pad = 18;
-            int width = Math.Max(0, ClientSize.Width - pad * 2);
-            int prevH = _prev.Font.Height + 2;
-            int curH = _cur.Font.Height + 16;
-            int transH = _trans.Font.Height + 2;
-            int nextH = _next.Font.Height + 2;
+            int w = ClientSize.Width - 1, h = ClientSize.Height - 1;
+            GraphicsPath path = new GraphicsPath();
+            path.AddArc(0, 0, 36, 36, 180, 90);
+            path.AddArc(w - 36, 0, 36, 36, 270, 90);
+            path.AddArc(w - 36, h - 36, 36, 36, 0, 90);
+            path.AddArc(0, h - 36, 36, 36, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
 
-            // 当前句垂直居中，上一句在上、译文/下一句在下
-            int curTop = Math.Max(6, (ClientSize.Height - curH) / 2);
-            _prev.SetBounds(pad, Math.Max(2, curTop - 8 - prevH), width, prevH);
-            _cur.SetBounds(pad, curTop, width, curH);
-
-            int below = curTop + curH + 4;
-            if (_trans.Visible)
-            {
-                _trans.SetBounds(pad, below, width, transH);
-                below += transH + 2;
-            }
-            else
-            {
-                _trans.SetBounds(pad, below, 0, 0);
-            }
-            _next.SetBounds(pad, Math.Min(ClientSize.Height - nextH - 2, below + 6), width, nextH);
-            _lockBtn.SetBounds(Math.Max(0, ClientSize.Width - 82), 12, 60, 22);
+        private void UpdateShape()
+        {
+            if (ClientSize.Width < 40 || ClientSize.Height < 40) return;
+            using (GraphicsPath path = Outline()) Region = new Region(path);
         }
 
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
-            LayoutLabels();
+            UpdateShape();
+        }
+
+        private void DrawLineText(Graphics g, string text, int y, int height, float size, Color color, bool primary)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return;
+            int pad = !_locked && y < LockBox.Bottom && y + height > LockBox.Top ? 48 : 18;
+            Rectangle box = new Rectangle(pad, y, ClientSize.Width - 2 * pad, height);
+            FontStyle style = primary ? FontStyle.Bold : FontStyle.Regular;
+            TextFormatFlags flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+                TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding;
+            text = text.Replace('\n', ' ').Replace('\r', ' ').Trim();
+            float min = primary ? 16 : 12;
+            using (Font probe = new Font("Microsoft YaHei UI", size, style, GraphicsUnit.Pixel))
+            {
+                int width = TextRenderer.MeasureText(g, text, probe, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width;
+                if (width > box.Width)
+                {
+                    bool wrap = primary && height >= 46 && width * min > box.Width * size;
+                    float scale = wrap ? 1.88f : 1f;
+                    size = Math.Max(min, Math.Min(size, Math.Min(height / (wrap ? 2.85f : 1.4f), size * box.Width * scale / width)));
+                    flags |= wrap ? TextFormatFlags.WordBreak : TextFormatFlags.SingleLine;
+                }
+                else flags |= TextFormatFlags.SingleLine;
+            }
+            using (Font font = new Font("Microsoft YaHei UI", size, style, GraphicsUnit.Pixel))
+                TextRenderer.DrawText(g, text, font, box, color, flags);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (ClientSize.Width < 100 || ClientSize.Height < 60) return;
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Color ink = _light ? Color.FromArgb(31, 52, 66) : Color.FromArgb(247, 248, 246);
+            Color muted = _light ? Color.FromArgb(88, 108, 119) : Color.FromArgb(174, 189, 204);
+            Color accent = _light ? Color.FromArgb(33, 119, 116) : Color.FromArgb(157, 222, 211);
+            Color start = _light ? Color.FromArgb(235, 247, 245) : Color.FromArgb(21, 42, 49);
+            Color end = _light ? Color.FromArgb(249, 247, 244) : Color.FromArgb(30, 29, 46);
+            using (LinearGradientBrush wash = new LinearGradientBrush(ClientRectangle, start, end, 18f))
+            using (GraphicsPath outline = Outline())
+            using (Pen stroke = new Pen(Color.FromArgb(65, accent)))
+            {
+                g.FillPath(wash, outline);
+                g.DrawPath(stroke, outline);
+            }
+
+            int h = ClientSize.Height, mid = ClientSize.Width / 2;
+            if (_verse == null)
+            {
+                // 一弯月与两道细线，给待机状态留白。
+                int y = h / 2 - 18;
+                using (Pen pen = new Pen(accent, 1.6f))
+                {
+                    g.DrawArc(pen, mid - 10, y - 10, 20, 20, 17, 234);
+                    g.DrawArc(pen, mid - 4, y - 15, 20, 20, 71, 126);
+                    g.DrawLine(pen, mid + 6, y - 9, mid + 6, y - 3);
+                    g.DrawLine(pen, mid + 3, y - 6, mid + 9, y - 6);
+                }
+                using (Pen rule = new Pen(Color.FromArgb(95, accent)))
+                {
+                    g.DrawLine(rule, mid - 69, y, mid - 22, y);
+                    g.DrawLine(rule, mid + 22, y, mid + 69, y);
+                }
+                DrawLineText(g, _idle, h / 2 + 1, 32, 18, ink, false);
+            }
+            else
+            {
+                bool center = _arrangement == Arrangement.Center;
+                bool forward = _arrangement == Arrangement.Forward;
+                bool secondary = !string.IsNullOrWhiteSpace(_verse.Secondary);
+                int count = (center || forward ? 2 : _arrangement == Arrangement.Pair ? 1 : 0) + (secondary ? 1 : 0);
+                int small = Math.Min(34, (h - 54) / Math.Max(1, count));
+                int main = Math.Min(84, h - 20 - small * count);
+                int y = (h - main - small * count) / 2;
+                float minor = Math.Min(17f, small * 0.59f);
+                if (center) { DrawLineText(g, _verse.Previous, y, small, minor, muted, false); y += small; }
+                DrawLineText(g, _verse.Current, y, main, Math.Min(32f, main * 0.61f), ink, true);
+                y += main;
+                if (secondary) { DrawLineText(g, _verse.Secondary, y, small, minor, accent, false); y += small; }
+                if (_arrangement != Arrangement.Solo) DrawLineText(g, _verse.Next, y, small, minor, muted, false);
+                if (forward) DrawLineText(g, _verse.Following, y + small, small, minor, muted, false);
+            }
+
+            if (!_locked)
+            {
+                Rectangle r = LockBox;
+                int x = r.X + 16, y = r.Y + 16;
+                using (Brush bg = new SolidBrush(Color.FromArgb(_hoverLock ? 48 : 18, accent)))
+                using (Pen pen = new Pen(_hoverLock ? accent : muted, 1.6f))
+                {
+                    g.FillEllipse(bg, r);
+                    pen.LineJoin = LineJoin.Round;
+                    g.DrawArc(pen, x - 4, y - 8, 8, 9, 180, 180);
+                    g.DrawLine(pen, x - 4, y - 4, x - 4, y - 1);
+                    g.DrawLine(pen, x + 4, y - 4, x + 4, y - 1);
+                    g.DrawRectangle(pen, x - 6, y - 1, 12, 9);
+                    g.DrawLine(pen, x, y + 2, x, y + 5);
+                }
+            }
         }
 
         protected override void WndProc(ref Message m)
@@ -892,7 +983,10 @@ namespace BiliHubTray
         {
             if (_locked == locked) return;
             _locked = locked;
-            _lockBtn.Visible = !locked;
+            _hoverLock = false;
+            _tip.SetToolTip(this, null);
+            Cursor = Cursors.Default;
+            Invalidate();
             if (IsHandleCreated) ApplyLockStyle();
         }
 
@@ -921,48 +1015,38 @@ namespace BiliHubTray
                 SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         }
 
-        private Color CurPrimary()
-        {
-            return _light ? Color.FromArgb(16, 20, 28) : Color.White;
-        }
-
-        private Color CurMuted()
-        {
-            return _light ? Color.FromArgb(110, 116, 126) : Color.FromArgb(150, 150, 150);
-        }
-
         private void ApplyTheme()
         {
-            if (_light)
-            {
-                BackColor = Color.FromArgb(248, 249, 252);
-                Opacity = 0.94;
-                _prev.ForeColor = Color.FromArgb(96, 102, 112);
-                _trans.ForeColor = Color.FromArgb(3, 105, 161);
-                _next.ForeColor = Color.FromArgb(110, 116, 126);
-                _lockBtn.ForeColor = Color.FromArgb(70, 76, 86);
-            }
-            else
-            {
-                BackColor = Color.FromArgb(18, 20, 26);
-                Opacity = 0.86;
-                _prev.ForeColor = Color.FromArgb(160, 164, 174);
-                _trans.ForeColor = Color.FromArgb(125, 211, 252);
-                _next.ForeColor = Color.FromArgb(130, 134, 144);
-                _lockBtn.ForeColor = Color.FromArgb(220, 220, 220);
-            }
-            _cur.ForeColor = _lastKey.Length > 0 ? CurPrimary() : CurMuted();
+            BackColor = _light ? Color.WhiteSmoke : Color.FromArgb(21, 35, 44);
+            Opacity = _light ? 0.97 : 0.93;
+            Invalidate();
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            bool hover = !_locked && LockBox.Contains(e.Location);
+            if (hover == _hoverLock) return;
+            _hoverLock = hover;
+            Cursor = hover ? Cursors.Hand : Cursors.Default;
+            _tip.SetToolTip(this, hover ? "锁定并穿透鼠标 · 从托盘菜单解锁" : null);
+            Invalidate(LockBox);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            _hoverLock = false;
+            Cursor = Cursors.Default;
+            _tip.SetToolTip(this, null);
+            Invalidate(LockBox);
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            BeginDrag(this, e);
-        }
-
-        private void BeginDrag(object sender, MouseEventArgs e)
-        {
-            if (e.Button != MouseButtons.Left) return;
+            if (_locked || e.Button != MouseButtons.Left) return;
+            if (LockBox.Contains(e.Location)) { SetLocked(true); return; }
             ReleaseCapture();
             SendMessage(Handle, WM_NCLBUTTONDOWN, HT_CAPTION, 0);
         }
@@ -993,6 +1077,7 @@ namespace BiliHubTray
         protected override void Dispose(bool disposing)
         {
             if (disposing && _timer != null) _timer.Dispose();
+            if (disposing && _tip != null) _tip.Dispose();
             base.Dispose(disposing);
         }
 
@@ -1025,75 +1110,42 @@ namespace BiliHubTray
             }
         }
 
+        private void SetIdle(string message)
+        {
+            if (_verse == null && _idle == message) return;
+            _verse = null;
+            _idle = message;
+            _lastKey = string.Empty;
+            Invalidate();
+        }
+
         private void ShowWaiting()
         {
             if (IsDisposed || !IsHandleCreated) return;
-            try
-            {
-                BeginInvoke(new Action(delegate
-                {
-                    if (_cur.Text == "等待网关…") return;
-                    _lastKey = string.Empty;
-                    _cur.ForeColor = CurMuted();
-                    _cur.Text = "等待网关…";
-                    _prev.Text = string.Empty;
-                    _next.Text = string.Empty;
-                    _trans.Text = string.Empty;
-                    if (_trans.Visible)
-                    {
-                        _trans.Visible = false;
-                        LayoutLabels();
-                    }
-                }));
-            }
+            try { BeginInvoke(new Action(delegate { SetIdle("正在连接网关…"); })); }
             catch { }
         }
 
         private void Apply(Dictionary<string, object> json)
         {
             HandleWindowRequest(json);
-
-            bool hasSubtitle = json.ContainsKey("hasSubtitle") && Convert.ToBoolean(json["hasSubtitle"]);
-            string prev = Str(json, "prev");
-            string next = Str(json, "next");
-            string trans = Str(json, "translation");
+            bool has = json.ContainsKey("hasSubtitle") && Convert.ToBoolean(json["hasSubtitle"]);
             Dictionary<string, object> line = json.ContainsKey("line") ? json["line"] as Dictionary<string, object> : null;
-            string current = line != null ? Str(line, "text") : string.Empty;
-
-            if (!hasSubtitle || current.Length == 0)
+            string current = Str(line, "text");
+            if (!has || current.Length == 0)
             {
-                string message = hasSubtitle ? string.Empty : "打开 B 站视频后显示歌词";
-                if (_cur.Text != message)
-                {
-                    _lastKey = string.Empty;
-                    _cur.ForeColor = CurMuted();
-                    _cur.Text = message;
-                    _prev.Text = string.Empty;
-                    _next.Text = string.Empty;
-                    _trans.Text = string.Empty;
-                    if (_trans.Visible)
-                    {
-                        _trans.Visible = false;
-                        LayoutLabels();
-                    }
-                }
+                SetIdle(has ? "静候第一句" : "静候开场");
                 return;
             }
-
-            string key = prev + "\u0001" + current + "\u0001" + next + "\u0001" + trans;
+            Verse verse = new Verse {
+                Previous = Str(json, "prev"), Current = current, Next = Str(json, "next"),
+                Following = Str(json, "next2"), Secondary = Str(json, "translation")
+            };
+            string key = string.Join("\u0001", verse.Previous, verse.Current, verse.Next, verse.Following, verse.Secondary);
             if (key == _lastKey) return;
             _lastKey = key;
-            _cur.ForeColor = CurPrimary();
-            _prev.Text = prev;
-            _cur.Text = current;
-            _next.Text = next;
-            _trans.Text = trans;
-            bool showTrans = trans.Length > 0;
-            if (_trans.Visible != showTrans)
-            {
-                _trans.Visible = showTrans;
-                LayoutLabels();
-            }
+            _verse = verse;
+            Invalidate();
         }
 
         private void HandleWindowRequest(Dictionary<string, object> json)
@@ -1139,6 +1191,9 @@ namespace BiliHubTray
                     Dictionary<string, object> json = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(
                         File.ReadAllText(_configPath, Encoding.UTF8));
                     _light = Str(json, "theme") == "light";
+                    Arrangement mode;
+                    if (Enum.TryParse(Str(json, "arrangement"), out mode) && Enum.IsDefined(typeof(Arrangement), mode))
+                        _arrangement = mode;
                     int x = Convert.ToInt32(json["x"]);
                     int y = Convert.ToInt32(json["y"]);
                     int w = Convert.ToInt32(json["width"]);
@@ -1177,6 +1232,7 @@ namespace BiliHubTray
                 json["y"] = Bounds.Y;
                 json["width"] = Bounds.Width;
                 json["height"] = Bounds.Height;
+                json["arrangement"] = _arrangement.ToString();
                 json["theme"] = _light ? "light" : "dark";
                 File.WriteAllText(_configPath, new JavaScriptSerializer().Serialize(json), Encoding.UTF8);
             }
