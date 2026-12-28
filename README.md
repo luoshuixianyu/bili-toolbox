@@ -1,6 +1,22 @@
-# 哔哩工具箱
+# 哔哩工具箱 · B站与 YouTube 桌面字幕
 
-在 Chrome 或 Edge 侧栏查看 B 站、YouTube 和带 HTML5 字幕轨的网页视频。可以一键导出整轨 SRT，也可以把字幕放到 Windows 桌面。需要翻译、校正、总结或提问时，再连接本地网关。
+**Bilibili & YouTube subtitles in an always-on-top desktop overlay for Windows**
+
+把 B站（哔哩哔哩 / Bilibili）、YouTube 和其他网页视频的字幕放到 Windows 桌面置顶悬浮窗。切到笔记、文档或游戏窗口时，字幕仍跟随视频进度。锁定浮窗后，鼠标可以直接点击下方的窗口。
+
+工具箱读取网页已有的 CC 字幕、平台生成的 AI 字幕和 HTML5 文本轨，不录音，也不做语音识别。可以在 Chrome 或 Edge 侧栏切换字幕轨、一键导出 SRT，按需开启双语翻译。
+
+## 把 B 站字幕放到桌面悬浮窗（置顶、鼠标穿透）
+
+1. [安装浏览器扩展](#安装与升级)，在 Windows 上安装 Node.js 18 或更新版本，双击 `hub/BiliHubTray.exe`。
+2. 播放有字幕的视频，打开「哔哩工具箱」侧栏，在「字幕桥接」中选好字幕轨，点击「桌面歌词窗」。
+3. 把浮窗拖到合适的位置。右键选择「歌词窗背景」里的「透明底」，再勾选「锁定歌词窗」。要移动或调整窗口，在系统托盘菜单取消勾选即可。
+
+### English quick start
+
+Load `dist/chrome-mv3` as an unpacked extension in Chrome or Edge. On Windows, install Node.js 18 or later and run `hub/BiliHubTray.exe`. Play a video with captions, select a subtitle track in the sidebar, then click **桌面歌词窗** to open the floating window. Enable **锁定歌词窗** for click-through mode. Use the system tray menu to unlock it.
+
+The extension reads existing captions, including platform-generated subtitles. It can export a full SRT file without the desktop app. Optional bilingual subtitles and AI features use the services you configure.
 
 ## 安装与升级
 
@@ -36,6 +52,20 @@
 - **桌面歌词窗**支持四种歌词排列，背景可选深色、浅色或透明底。右键歌词窗或打开托盘菜单，在「歌词字号」选择 20 至 48 px。锁定后鼠标可穿透，从托盘菜单解锁。
 - **Folia 联动**可用 Now Playing、PlayerCap 或 Stage API。要显示增量译文，建议用 Now Playing 或 PlayerCap。Stage Media 保留原轨。
 - **页面优化**支持 B 站合集顺序或倒序播放。「取消关注前确认」默认开启，在 UP 主主页和视频页取关时提示确认。
+
+## 常见问题
+
+### 怎么把 B 站字幕放到桌面上，只显示文字？
+
+打开「桌面歌词窗」，将「歌词窗背景」设为「透明底」，在「歌词排列」中选择只显示当前句，再锁定窗口。需要保留上下文时，也可以显示前后句。
+
+### 字幕怎么置顶，才能不被游戏挡住？
+
+桌面歌词窗打开后会自动置顶。若独占全屏游戏挡住字幕，可以试试窗口化或无边框窗口模式。锁定控制的是鼠标穿透，无法保证浮窗覆盖所有全屏应用。
+
+### YouTube 视频没有字幕轨，能实时生成字幕吗？
+
+不能。工具箱可以读取 YouTube 已提供的自动字幕。若视频没有可用的文本字幕轨，工具箱无法直接从声音生成字幕。
 
 ## 从源码构建
 
