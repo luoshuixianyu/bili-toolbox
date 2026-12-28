@@ -354,14 +354,14 @@ export function useBridgeView(tabId: number | null) {
   }, [query]);
 
   const sendCommand = useCallback(
-    async (command: 'reload' | 'seek', arg?: { trackId?: string; index?: number }) => {
+    async (command: 'reload' | 'seek', arg?: { trackId?: string; index?: number; time?: number }) => {
       if (tabId === null) return;
       try {
         await chrome.tabs.sendMessage(
           tabId,
           command === 'reload'
             ? { type: 'cmd', command: 'reload', trackId: arg?.trackId }
-            : { type: 'cmd', command: 'seek', index: arg?.index ?? 0 },
+            : { type: 'cmd', command: 'seek', index: arg?.index ?? 0, time: arg?.time },
         );
       } catch (e) {
         setError(String(e));

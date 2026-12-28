@@ -20,6 +20,8 @@ const path = require('path');
 const { EventEmitter } = require('events');
 
 const core = require('../src/core');
+const { align } = require('../src/ai/document');
+const { createPipeline } = require('../src/ai/pipeline');
 const { createSources } = require('./sources');
 const folia = require('../src/folia');
 const { AdapterHost } = require('../src/adapters');
@@ -96,10 +98,11 @@ function readBody(req) {
 
 function createServer(config, opts) {
   if (opts.noFolia) {
-    if (config.adapters.foliaStage) config.adapters.foliaStage.enabled = false;
-    if (config.adapters.nowPlaying) config.adapters.nowPlaying.enabled = false;
-    if (config.adapters.playerCap) config.adapters.playerCap.enabled = false;
-    if (config.adapters.stageMedia) config.adapters.stageMedia.enabled = false;
+    const adapters = { ...config.adapters };
+    for (const name of ['foliaStage', 'nowPlaying', 'playerCap', 'stageMedia']) {
+      adapters[name] = { ...adapters[name], enabled: false };
+    }
+    config = { ...config, adapters };
   }
   const bus = new EventEmitter();
   bus.setMaxListeners(100);
@@ -123,7 +126,22 @@ function createServer(config, opts) {
     }, { holdGaps: true });
   }
 
+  function refreshLyrics(view) {
+    state.set = view;
+    if (!view) return;
+    const snap = snapshot();
+    bus.emit('subtitle', snap);
+    // Only transports with an in-place lyrics refresh can receive progressive edits.
+    for (const adapter of host.adapters) {
+      if (adapter.enabled && ['playerCap', 'nowPlaying'].includes(adapter.name)) {
+        Promise.resolve(adapter.onSubtitle(view, snap)).catch(e => log(e.message));
+      }
+    }
+  }
+  const ai = createPipeline(opts.aiDir, refreshLyrics);
+  const follow = () => ai.follow(state.sessionId, state.originalSet, state.clock);
   const sources = createSources(state, async (event) => {
+    state.set = follow();
     const snap = snapshot();
     if (event === 'subtitle') {
       bus.emit('languages', state.languages);
@@ -147,7 +165,7 @@ function createServer(config, opts) {
     }
     const set = msg.type === 'subtitle' ? core.normalizeSubtitle(msg.payload || msg) : null;
     if (set && !set.lines.length) return { ok: false, error: '字幕为空' };
-    const result = await sources.push(msg, set);
+    const result = await sources.push(msg, set ? align(set) : null);
     const s = result.source;
     if (!s) return result;
     if (set) return { ok: true, id: set.id, lines: set.lines.length, adapters: host.status() };
@@ -159,14 +177,70 @@ function createServer(config, opts) {
     let pathname = '/';
     try { pathname = new URL(req.url, 'http://127.0.0.1').pathname; } catch (_) { /* keep */ }
 
+    const localHost = ['127.0.0.1:' + req.socket.localPort, 'localhost:' + req.socket.localPort].includes(req.headers.host);
+    if (pathname === '/settings' && req.method === 'GET' && localHost) {
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
+        'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'"
+      });
+      return res.end(fs.readFileSync(path.join(ROOT, 'src/ai/settings.html')));
+    }
+    if (pathname === '/api/ai' && req.headers.origin &&
+        !(localHost && req.headers.origin === 'http://' + req.headers.host) && !/^chrome-extension:\/\/[a-p]{32}$/.test(req.headers.origin)) {
+      return sendJson(res, 403, { error: 'Access denied' });
+    }
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, X-Bridge-Event',
+        'Access-Control-Allow-Headers': pathname === '/api/ai'
+          ? 'Content-Type, X-Toolbox-AI' : 'Content-Type, X-Bridge-Event',
         'Access-Control-Max-Age': '600'
       });
       return res.end();
+    }
+
+    if (pathname === '/api/ai') {
+      if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(req.headers.host || '') ||
+          req.headers['x-toolbox-ai'] !== '1') return sendJson(res, 403, { error: 'Access denied' });
+      try {
+        if (req.method === 'POST') {
+          const body = await readBody(req);
+          if (body.action === 'assist') {
+            const abort = new AbortController();
+            const cancel = () => abort.abort();
+            const timeout = setTimeout(cancel, 120000);
+            res.once('close', cancel);
+            try {
+              const answer = await ai.assist(body, abort.signal);
+              if (!res.destroyed) return sendJson(res, 200, { answer });
+            } catch (err) {
+              if (!res.destroyed) return sendJson(res, 400, { error: abort.signal.aborted ? '生成超时，请重试' :
+                err.code ? '模型连接失败，请检查后端配置' : err.message });
+            } finally {
+              clearTimeout(timeout);
+              res.off('close', cancel);
+            }
+            return;
+          }
+          if (body.action === 'clear') ai.clear();
+          else if (body.action === 'retry') ai.stop();
+          else if (body.action === 'save' || body.action === 'quick') {
+            ai.configure(body.options, body.configVersion, body.action === 'quick');
+          }
+          else return sendJson(res, 400, { error: 'Unknown action' });
+          refreshLyrics(follow());
+        }
+        const status = ai.status();
+        const rev = new URL(req.url, 'http://localhost').searchParams.get('revision');
+        if (status.session && rev !== 'status' && String(status.revision) !== rev) {
+          status.lines = state.set.lines.map(l => ({ index: l.sourceIndex, text: l.text, translation: l.translation, from: l.from, to: l.to }));
+        }
+        return sendJson(res, 200, status);
+      } catch (e) {
+        return sendJson(res, 400, { error: e.code ? 'Check API URL and local settings directory' : e.message });
+      }
     }
 
     if (pathname === '/api/sources') {
@@ -238,7 +312,7 @@ function createServer(config, opts) {
     if (req.method === 'GET' && pathname === '/api/health') {
       return sendJson(res, 200, {
         ok: true,
-        version: '0.5.3',
+        version: '1.0.0',
         uptimeSec: Math.round(process.uptime()),
         hasSubtitle: Boolean(state.set),
         lastPushAt: state.lastPushAt,
@@ -318,7 +392,7 @@ function createServer(config, opts) {
 
   const cleanup = setInterval(() => sources.expire(Date.now()).catch(e => log(e.message)), 5000);
   cleanup.unref();
-  server.once('close', () => clearInterval(cleanup));
+  server.once('close', () => { clearInterval(cleanup); ai.stop(); });
   return { server, bus, state, host, snapshot, handlePush };
 }
 
@@ -333,6 +407,7 @@ async function main() {
     return;
   }
 
+  args.aiDir = path.join(process.env.LOCALAPPDATA || require('os').homedir(), 'BiliHubTray', 'ai');
   const app = createServer(config, args);
   const port = config.gateway.port;
   const hostAddr = config.gateway.host || '127.0.0.1';

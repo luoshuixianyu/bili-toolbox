@@ -71,7 +71,7 @@ export function PlaybackSources({ endpoint }: { endpoint: string }) {
   }
 
   const active = list?.sources.find((s) => s.id === list.active);
-  if (!active || !list) return error ? <div className="tb-notice warn">{error}</div> : null;
+  if (!active || !list || (!list.locked && list.sources.length < 2)) return error ? <div className="tb-notice warn">{error}</div> : null;
   return (
     <section className="tb-card">
       <label className="tb-row">
@@ -82,8 +82,7 @@ export function PlaybackSources({ endpoint }: { endpoint: string }) {
           {list.sources.map((source) => <option key={source.id} value={source.id}>锁定 {label(source)}</option>)}
         </select>
       </label>
-      <div className="tb-title-line" title={active.title}>网关输出 {label(active)}</div>
-      <div className="tb-muted">控制桌面歌词窗和外部输出。下方字幕预览跟随当前标签页。</div>
+      <div className="tb-title-line" title={active.title}>输出 · {label(active)}</div>
       {error && <div className="tb-notice warn">{error}</div>}
     </section>
   );

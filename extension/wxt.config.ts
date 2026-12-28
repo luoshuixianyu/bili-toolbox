@@ -5,8 +5,8 @@ export default defineConfig({
   manifest: {
     name: '哔哩工具箱',
     short_name: 'BiliToolbox',
-    description: '模块化浏览器工具箱：字幕桥接（B 站 / YouTube / 通用视频）、播放增强等。',
-    version: '0.5.3',
+    description: '同步查看网页视频字幕，支持 SRT 导出、AI 总结与提问、双语翻译和桌面歌词窗。',
+    version: '1.0.0',
     permissions: ['storage', 'activeTab', 'scripting', 'sidePanel'],
     host_permissions: [
       'https://www.bilibili.com/*',

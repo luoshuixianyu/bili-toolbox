@@ -1,4 +1,5 @@
 'use strict';
+const httpClient = require('./http-client');
 
 /**
  * 可替换渲染适配层。
@@ -255,7 +256,7 @@ function createWebhookAdapter(cfg, log) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 2000);
     try {
-      const r = await fetch(st.url, {
+      const r = await httpClient.request(st.url, {
         method: 'POST',
         headers: Object.assign({ 'Content-Type': 'application/json', 'X-Bridge-Event': payload.event }, c.headers || {}),
         body: JSON.stringify(payload),

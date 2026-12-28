@@ -21,8 +21,8 @@ export interface BridgeSettings {
   langPriority: string[];
   /** 优先人工字幕 */
   preferHuman: boolean;
-  /** 清理字幕中的音符符号（♪ ♫ 🎵 等），默认关闭 */
-  stripMusicNotes: boolean;
+  /** 过滤音符和音频识别标记，默认开启。独立于旧版只清理音符的选项。 */
+  filterAudioMarkers: boolean;
 }
 
 export interface ContentStatus extends AdapterStatus {
@@ -100,7 +100,7 @@ export interface GetStateMessage {
 /** 侧栏 → 后台：控制指令，由后台转发给内容脚本 */
 export type CommandMessage =
   | { type: 'cmd'; tabId: number; command: 'reload'; trackId?: string }
-  | { type: 'cmd'; tabId: number; command: 'seek'; index: number }
+  | { type: 'cmd'; tabId: number; command: 'seek'; index: number; time?: number }
   | { type: 'cmd'; tabId: number; command: 'collection-mode'; mode: PlayMode }
   | { type: 'cmd'; tabId: number; command: 'toggle-push' };
 
@@ -130,7 +130,7 @@ export const DEFAULT_SETTINGS: BridgeSettings = {
   offsetMs: 0,
   langPriority: ['zh-CN', 'zh-Hans', 'ai-zh', 'zh', 'en-US', 'en'],
   preferHuman: false,
-  stripMusicNotes: false,
+  filterAudioMarkers: true,
 };
 
 /** 后端地址留空时使用的默认网关 */

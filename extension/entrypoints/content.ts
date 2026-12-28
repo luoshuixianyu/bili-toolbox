@@ -113,7 +113,7 @@ export default defineContentScript({
         void engine.command(
           msg.command === 'reload'
             ? { command: 'reload', trackId: msg.trackId }
-            : { command: 'seek', index: msg.index },
+            : { command: 'seek', index: msg.index, time: msg.time },
         );
         sendResponse({ ok: true });
         return true;

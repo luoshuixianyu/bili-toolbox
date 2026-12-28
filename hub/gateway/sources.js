@@ -32,7 +32,7 @@ function createSources(output, publish) {
     active = next;
     const source = sessions.get(active);
     const { set, clock, languages, lastPushAt, lastEvent } = source || blank();
-    Object.assign(output, { set, clock, languages, lastPushAt, lastEvent });
+    Object.assign(output, { sessionId: active, originalSet: set, set, clock, languages, lastPushAt, lastEvent });
     return publish(changed ? (source ? 'subtitle' : 'end') : event);
   }
 

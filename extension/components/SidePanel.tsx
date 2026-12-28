@@ -1,3 +1,5 @@
+import { CaptionActions } from './CaptionActions';
+import { SmartSubtitles, type Preview } from './SmartSubtitles';
 import { PlaybackSources } from './PlaybackSources';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useActiveTab, useBridgeView, useSettings, formatTime } from './hooks';
@@ -52,7 +54,11 @@ export function SidePanel() {
   }, [tabId]);
 
   const status = view?.status ?? null;
-  const lines = view?.lines ?? [];
+  const [preview, setPreview] = useState<Preview>({ lines: [] });
+  const enhanced = preview.session && preview.session === status?.sessionId && preview.lines.length;
+  const lines = enhanced ? preview.lines : view?.lines ?? [];
+  const activeIndex = enhanced ? lines.findIndex((l, i) => l.index === view?.activeLine &&
+    (lines[i+1]?.index !== l.index || (status?.clock?.t ?? 0) < l.to)) : view?.activeLine ?? -1;
   const tracks = status?.tracks ?? [];
   const activeTrack = status?.activeTrackId ?? '';
   // 后端地址留空时自动使用默认网关；状态按实际推送结果显示，避免未推送时误报离线
@@ -75,8 +81,8 @@ export function SidePanel() {
   );
 
   const onSeek = useCallback(
-    (index: number) => {
-      void sendCommand('seek', { index });
+    (index: number, time?: number) => {
+      void sendCommand('seek', { index, time });
     },
     [sendCommand],
   );
@@ -111,8 +117,8 @@ export function SidePanel() {
     }
   }, [endpoint]);
 
-  const activeLineText = (view?.activeLine ?? -1) >= 0 ? (lines[view!.activeLine]?.text ?? '') : '';
-  const activeTranslation = (view?.activeLine ?? -1) >= 0 ? lines[view!.activeLine]?.translation : '';
+  const activeLineText = activeIndex >= 0 ? (lines[activeIndex]?.text ?? '') : '';
+  const activeTranslation = activeIndex >= 0 ? lines[activeIndex]?.translation : '';
   const clock = status?.clock;
   const progress = useMemo(() => {
     if (!clock || !clock.durationMs) return 0;
@@ -124,10 +130,7 @@ export function SidePanel() {
       <header className="tb-header">
         <div className="tb-brand">
           <span className="tb-logo">哔</span>
-          <div>
-            <div className="tb-title">哔哩工具箱</div>
-            <div className="tb-sub">模块化浏览器工具箱</div>
-          </div>
+          <div className="tb-title">哔哩工具箱</div>
         </div>
         <button className="tb-icon-btn" title="设置" onClick={() => chrome.runtime.openOptionsPage()}>
           ⚙
@@ -135,7 +138,7 @@ export function SidePanel() {
       </header>
 
       <nav className="tb-modules">
-        {TOOLBOX_MODULES.map((m) => (
+        {TOOLBOX_MODULES.filter(m => m.status === 'active').map((m) => (
           <button
             key={m.id}
             className={`tb-module-chip ${activeModule === m.id ? 'active' : ''} ${m.status !== 'active' ? 'disabled' : ''}`}
@@ -143,7 +146,6 @@ export function SidePanel() {
             title={m.description}
           >
             {m.name}
-            {m.status !== 'active' && <span className="tb-soon">即将</span>}
           </button>
         ))}
       </nav>
@@ -153,31 +155,17 @@ export function SidePanel() {
           <CleanerPanel cleaner={view?.cleaner ?? null} onMode={(mode) => void setCollectionMode(mode)} />
           <UnfollowConfirmation />
         </>
-      ) : activeModule !== 'subtitles' ? (
-        <div className="tb-empty">
-          <div className="tb-empty-title">该模块尚未开放</div>
-          <div className="tb-empty-text">
-            「{TOOLBOX_MODULES.find((m) => m.id === activeModule)?.name}」规划中。当前版本先交付字幕模块，后续模块会在同一工具箱内持续加入。
-          </div>
-        </div>
       ) : (
         <>
-          {settings.pushEnabled && <PlaybackSources endpoint={endpoint} key={endpoint} />}
           <section className="tb-card">
             <div className="tb-row">
               <Dot ok={Boolean(status)} />
               <span className="tb-site">{status?.site ?? '等待页面'}</span>
-              <span className="tb-mono">{status?.mediaLabel ?? '—'}</span>
               <Dot ok={pushOk} />
               <span className="tb-muted" title={status?.push.lastError ?? undefined}>
                 {backendLabel}
               </span>
             </div>
-            {status?.title && (
-              <div className="tb-title-line" title={status.title}>
-                字幕来源：{status.title}
-              </div>
-            )}
             {status?.notice && <div className="tb-notice">{status.notice}</div>}
             {error && <div className="tb-notice warn">{error}</div>}
             {healMsg && <div className="tb-notice warn">{healMsg}</div>}
@@ -221,6 +209,14 @@ export function SidePanel() {
           <section className="tb-card tb-now">
             <div className="tb-now-head">
               <span className="tb-muted">当前字幕</span>
+              <div className="tb-step">
+                {[-1,1].map(step => {
+                  const next = lines[activeIndex+step];
+                  return <button key={step} className="tb-btn mini" disabled={!next}
+                    onClick={()=>next && onSeek(next.index, enhanced ? next.from : undefined)}>
+                    {step===1?'下一句':'上一句'}</button>;
+                })}
+              </div>
               <span className="tb-mono">
                 {clock ? `${formatTime(clock.t)} / ${clock.durationMs ? formatTime(clock.durationMs / 1000) : '--:--'}` : '--:--'}
               </span>
@@ -231,7 +227,7 @@ export function SidePanel() {
             <div className={`tb-line ${activeLineText ? '' : 'idle'}`}>{activeLineText || '等待字幕…'}</div>
             {activeTranslation && <div className="tb-trans">{activeTranslation}</div>}
             <div className="tb-offset">
-              <span className="tb-muted">偏移</span>
+              <div className="tb-offset-step"><span className="tb-muted">偏移</span>
               <button className="tb-btn mini" onClick={() => setOffset(-500)}>
                 −0.5s
               </button>
@@ -239,36 +235,15 @@ export function SidePanel() {
               <button className="tb-btn mini" onClick={() => setOffset(500)}>
                 +0.5s
               </button>
+              </div>
+              <CaptionActions key={JSON.stringify([tabId,status?.sessionId,status?.url,status?.title,activeTrack,endpoint])}
+                endpoint={endpoint} title={status?.title ?? ''} lines={lines} />
             </div>
           </section>
 
-          <section className="tb-card tb-lines">
-            <div className="tb-lines-head">
-              <span>字幕列表</span>
-              <span className="tb-muted">{lines.length} 行 · 点击跳转</span>
-            </div>
-            <div className="tb-line-list">
-              {!lines.length && <div className="tb-empty-text pad">暂无字幕。打开视频并确认站点有文本字幕。</div>}
-              {lines.map((l) => (
-                <button
-                  key={l.index}
-                  className={`tb-line-item ${l.index === view?.activeLine ? 'active' : ''}`}
-                  onClick={() => onSeek(l.index)}
-                >
-                  <span className="tb-line-time">{formatTime(l.from)}</span>
-                  <span className="tb-line-text">
-                    {l.text}
-                    {l.translation && <em>{l.translation}</em>}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </section>
-
+          {settings.pushEnabled && <PlaybackSources endpoint={endpoint} key={endpoint} />}
+          {settings.pushEnabled && <SmartSubtitles key={endpoint + '-ai'} endpoint={endpoint} preview={setPreview} />}
           <footer className="tb-footer">
-            <button className="tb-btn" onClick={() => chrome.runtime.openOptionsPage()}>
-              设置
-            </button>
             <button
               className="tb-btn"
               onClick={() => {
@@ -276,7 +251,7 @@ export function SidePanel() {
               }}
               title="在新窗口中打开歌词悬浮窗"
             >
-              打开悬浮窗
+              浏览器悬浮窗
             </button>
             <button
               className="tb-btn"

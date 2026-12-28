@@ -30,17 +30,13 @@ export function Options() {
           <span className="tb-logo">哔</span>
           <div>
             <div className="tb-title">哔哩工具箱 · 设置</div>
-            <div className="tb-sub">字幕模块</div>
           </div>
         </div>
       </header>
 
       <section className="tb-card">
         <h3 className="tb-h3">桥接后端</h3>
-        <p className="tb-hint">
-          留空时自动使用默认网关 <code>http://127.0.0.1:17860</code>（需托盘启动器或 `npm start` 已运行）。
-          也可以填写其他地址；字幕与播放时钟会推送给后端，再由后端转给 Folia Now Playing。
-        </p>
+        <details><summary>高级连接设置</summary>
         <label className="tb-field">
           <span>后端地址</span>
           <input
@@ -59,6 +55,7 @@ export function Options() {
             onChange={(e) => setDraft({ ...draft, token: e.target.value })}
           />
         </label>
+        </details>
         <div className="tb-inline">
           <label className="tb-check">
             <input
@@ -111,10 +108,10 @@ export function Options() {
         <label className="tb-check">
           <input
             type="checkbox"
-            checked={draft.stripMusicNotes}
-            onChange={(e) => setDraft({ ...draft, stripMusicNotes: e.target.checked })}
+            checked={draft.filterAudioMarkers}
+            onChange={(e) => setDraft({ ...draft, filterAudioMarkers: e.target.checked })}
           />
-          清理字幕中的音符符号（♪ ♫ 🎵 等，不改变时间轴）
+          过滤音符与 AI 音频标记（♪、[音乐]、【AI 识别】等）
         </label>
       </section>
 

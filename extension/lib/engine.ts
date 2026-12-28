@@ -16,7 +16,7 @@ import type { MediaIdentity } from './capture/raw-signal';
 import { PushClient } from './bridge/push-client';
 
 export interface EngineOptions {
-  settings: { offsetMs: number; pushEnabled: boolean; endpoint: string; token: string; pushIntervalMs: number; langPriority: string[]; preferHuman: boolean; stripMusicNotes: boolean };
+  settings: { offsetMs: number; pushEnabled: boolean; endpoint: string; token: string; pushIntervalMs: number; langPriority: string[]; preferHuman: boolean; filterAudioMarkers: boolean };
   reportStatus: (status: ContentStatus) => void;
   reportDoc: (docId: string, lines: LineView[]) => void;
   reportLine: (msg: { docId: string; index: number; t: number; paused: boolean; line: LineView | null; prev: string | null; next: string | null }) => void;
@@ -107,7 +107,7 @@ export class SubtitleEngine {
   }
 
   /** 接收后台转发的指令 */
-  async command(cmd: { command: 'reload'; trackId?: string } | { command: 'seek'; index: number }): Promise<void> {
+  async command(cmd: { command: 'reload'; trackId?: string } | { command: 'seek'; index: number; time?: number }): Promise<void> {
     if (cmd.command === 'reload') {
       if (cmd.trackId === '__none__') {
         this.muted = true;
@@ -124,7 +124,7 @@ export class SubtitleEngine {
       const media = this.adapter?.getMedia();
       const line = this.doc?.lines[cmd.index];
       if (media && line) {
-        media.currentTime = Math.max(0, line.from - this.opts.settings.offsetMs / 1000);
+        media.currentTime = Math.max(0, (cmd.time ?? line.from) - this.opts.settings.offsetMs / 1000);
         if (media.paused) void media.play().catch(() => undefined);
         if (this.sampler) this.sampler.notify('sample');
       }
@@ -135,7 +135,7 @@ export class SubtitleEngine {
     const old = this.opts.settings;
     const changed = old.pushEnabled !== settings.pushEnabled || effectiveEndpoint(old) !== effectiveEndpoint(settings);
     if (changed && old.pushEnabled) this.endHubSession();
-    const flagChanged = this.opts.settings.stripMusicNotes !== settings.stripMusicNotes;
+    const flagChanged = this.opts.settings.filterAudioMarkers !== settings.filterAudioMarkers;
     this.opts.settings = settings;
     if (!this.doc) return;
     this.rebuildPushClient();
@@ -144,7 +144,7 @@ export class SubtitleEngine {
       return;
     }
 
-    // 播放中切换“清理音符”：只重算文本，时间轴与轨道保持不变
+    // 播放中切换音频标记过滤：只重算文本，时间轴与轨道保持不变
     this.doc = this.cleanDoc(this.rawDoc);
     this.lastReportedIndex = -2;
     this.lastReportAt = 0;
@@ -160,7 +160,7 @@ export class SubtitleEngine {
 
   /** 根据设置清理字幕文本；只改 text/译文/词级文本，不动时间字段 */
   private cleanDoc(doc: LyricDoc): LyricDoc {
-    if (!this.opts.settings.stripMusicNotes) return doc;
+    if (!this.opts.settings.filterAudioMarkers) return doc;
     const cleanLine = (line: LyricLine): LyricLine => {
       const clean: LyricLine = { ...line, text: stripMusicNotes(line.text) };
       if (line.translation !== undefined) clean.translation = stripMusicNotes(line.translation);

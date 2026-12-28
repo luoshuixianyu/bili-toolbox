@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>智能字幕设置 · 哔哩工具箱</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10161e;color:#edf4fb;font:14px/1.6 "Microsoft YaHei UI",sans-serif}main{max-width:960px;margin:auto;padding:36px 24px}header,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+h1,h2,p{margin:0}h1{font-size:27px;letter-spacing:1px}h2{font-size:17px;margin-bottom:13px}small,p,output{color:#acbdcd;font-size:13px}header{margin-bottom:22px}b,#state{color:#8ae0cd}section{padding:22px;border:1px solid #31404f;background:#19232f;border-radius:16px;margin-bottom:16px}article{display:grid;grid-template-columns:1.1fr 1fr;gap:16px}label{display:block;margin:12px 0 4px}input,textarea,button{font:inherit;color:inherit;border-radius:8px;border:1px solid #405165;background:#101923;padding:9px 12px}input:not([type=checkbox]),textarea{width:100%;margin-top:5px}textarea{resize:vertical;min-height:85px}input[type=checkbox]{accent-color:#81dfca;width:17px;height:17px;vertical-align:middle;margin:0 8px 2px 0}button{cursor:pointer}button:hover{border-color:#81dfca}button:disabled{opacity:.5}button[type=submit]{background:#91e3d1;color:#142f31;font-weight:bold;border:none;padding:11px 26px}progress{width:100%;height:8px;accent-color:#81dfca}fieldset{border:none;padding:0;margin:0;min-width:0}#warning{color:#ffb198}footer{position:sticky;bottom:0;background:#10161ef5;padding:14px 0}#message{flex:1}#enabled{width:21px;height:21px}header label{margin:0}section p{margin-top:9px}article>*{min-width:0}@media(max-width:700px){article{display:block}main{padding:20px 14px}}
+select{display:block;width:100%;font:inherit;background:#101923;color:inherit;border:1px solid #405165;border-radius:8px;padding:10px;margin-top:5px}
+summary{cursor:pointer;color:#91e3d1}pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;background:#101923;border-radius:8px;color:#c6d6e6}details{margin-top:12px}#editors>div{border-top:1px solid #354455;margin-top:14px;padding-top:12px}#editors button{font-size:12px;padding:4px 9px}#editors label{margin:0}#editors textarea{min-height:60px}#editors{align-items:start}#message{min-width:140px}
+</style>
+<main>
+<form id="form"><fieldset disabled id="controls">
+<header><div><b>哔哩工具箱　/　本地网关</b><h1>智能字幕设置</h1></div><button type="button" id="off">关闭全部处理</button></header>
+<section><div class="row"><strong id="state">正在连接网关…</strong><div><button type="button" id="retry">重试</button> <button type="button" id="clear">清空缓存</button></div></div>
+<progress id="progress" value="0" max="1"></progress><p id="metrics"></p><p id="warning" role="alert"></p>
+<p>优先处理播放位置附近的字幕，再分批处理整轨。浏览器侧栏与这里共用配置。</p></section>
+<article><div>
+<section><h2>智能字幕</h2>
+<label><input type="checkbox" id="enabled">启用智能字幕</label>
+<label><input id="correct" type="checkbox">校正原文</label>
+<label><input id="segment" type="checkbox">智能断句</label>
+<p>开启智能字幕时至少选择一项。译文由独立服务生成。侧栏的总结和提问只在确认发送时调用模型，不受此开关影响。</p></section>
+<section><h2>模型服务</h2>
+<label>兼容 API 地址<input id="url" type="url" required placeholder="https://example.com/v1"></label>
+<small>支持 /v1、/chat/completions 或完整 /responses 地址。</small>
+<label>模型名称<input id="model" placeholder="填写服务商提供的模型 ID"></label>
+<label>API 密钥<input id="key" type="password" autocomplete="new-password"></label>
+<label id="remove"><input type="checkbox" id="clearKey">清除已保存的密钥</label>
+<p>更换地址时需重新输入密钥。密钥以明文保存在本机用户目录，不会回传到页面。</p></section>
+</div><div><section><h2>翻译服务</h2>
+<label><input id="translate" type="checkbox">双语翻译</label>
+<p>可单独开启，无需配置模型。字幕文本会发送到以下服务。</p>
+<label>服务商<select id="translator"><option value="mymemory">MyMemory · 免密钥</option><option value="microsoft">Microsoft Translator · 支持 F0 免费层</option></select></label>
+<p id="memory">公共接口有每日额度。自动模式优先读取字幕轨语言，识别有误时请指定源语言。</p>
+<div id="azure" hidden>
+<label>微软翻译密钥<input id="msKey" type="password" autocomplete="new-password"></label>
+<label id="removeMs"><input type="checkbox" id="clearMsKey">清除已保存的微软密钥</label>
+<label>资源区域<input id="region" placeholder="示例 eastasia，全局资源可留空"></label>
+<p>请使用自己的 Azure Translator 资源。请在 Azure 确认已选 F0，其他套餐可能计费。密钥以明文保存在本机。</p></div>
+<label>源语言<input id="sourceLang" list="sources" placeholder="auto"></label>
+<datalist id="sources"><option>auto</option><option>zh-CN</option><option>en</option><option>ja</option><option>ko</option></datalist>
+<label>目标语言<select id="target"><option>简体中文</option><option>繁體中文</option><option>English</option><option>日本語</option><option>한국어</option><option value="fr">法语</option><option value="de">德语</option><option value="es">西班牙语</option><option value="ru">俄语</option><option value="pt">葡萄牙语</option></select></label>
+</section>
+<section><h2>术语与表达</h2>
+<label>术语表<textarea rows="4" id="glossary" placeholder="每行一条，例如&#10;扣得克斯 → Codex&#10;佛利亚 → Folia"></textarea></label>
+<p>模型负责文字和分句，网关保留原句起止时间。未通过校验的句子继续使用原文。</p></section>
+<section><h2>数据与费用</h2><p>启用智能字幕会向模型发送字幕、术语表和提示词。云端模型可能产生费用。关闭并保存可恢复原文。</p></section></div></article>
+<section><div class="row"><h2>AI 提示词</h2><button type="button" id="restore">全部恢复默认</button></div>
+<p>每项均可编辑。术语表模板用 {glossary} 插入上方术语。请保留输出格式中的字段名，避免解析失败。</p>
+<article id="editors"></article>
+<details open><summary>校正与断句的完整提示词</summary><pre id="preview"></pre><p>仅在智能字幕开启时发送。每批的输入数据另含 context（上文）和 rows（编号及字幕原文）。</p></details></section>
+</fieldset>
+<footer><output id="message" aria-live="polite"></output><button type="button" id="reset">重新读取</button><button type="submit" disabled id="save">保存设置</button></footer>
+</form></main>
+<script>
+const $ = id => document.getElementById(id);
+const flags = ['enabled','correct','segment','translate','clearKey','clearMsKey'];
+const names = [...flags,'url','model','target','key','glossary','msKey','region','translator','sourceLang'];
+const labels={summaryPrompt:'视频总结（单独发送）',questionPrompt:'字幕提问（单独发送）',systemPrompt:'总体规则',correctPrompt:'校正原文时',preservePrompt:'不校正时',segmentPrompt:'智能断句时',singlePrompt:'不分句时',glossaryPrompt:'术语表模板',prompt:'补充提示词',formatPrompt:'输出格式'};
+function editors(defaults){
+  if(!defaults)throw Error('请重启后端以加载提示词');
+  if($('systemPrompt'))return;
+  for(const [key,value] of Object.entries(defaults)){
+    names.push(key);
+    const box=document.createElement('div');
+    box.innerHTML='<div class="row"><label></label><button type="button">恢复默认</button></div><textarea></textarea><details><summary>查看默认值</summary><pre></pre></details>';
+    const label=box.querySelector('label'),input=box.querySelector('textarea');
+    label.htmlFor=input.id=key;
+    label.textContent=labels[key]||key;
+    input.rows=['systemPrompt','summaryPrompt','questionPrompt'].includes(key)?5:3;
+    box.querySelector('pre').textContent=value||'（空）';
+    box.querySelector('button').onclick=()=>{input.value=value;changed();};
+    $('editors').append(box);
+  }
+  $('restore').onclick=()=>{for(const [key,value] of Object.entries(defaults))$(key).value=value;changed();};
+}
+function display(){
+  $('azure').hidden=$('translator').value!=='microsoft';
+  $('memory').hidden=!$('azure').hidden;
+  const v=k=>$(k).value;
+  $('preview').textContent=[v('systemPrompt'),v($('correct').checked?'correctPrompt':'preservePrompt'),
+    v($('segment').checked?'segmentPrompt':'singlePrompt'),v('glossaryPrompt').replace('{glossary}',()=>v('glossary')),v('prompt'),v('formatPrompt')].filter(Boolean).join('\n');
+}
+let dirty = false, current = null, request = 0, busy = false;
+function fill(data){
+  if(!data.configVersion)throw Error('请重启新版网关');
+  editors(data.prompts);
+  $('removeMs').hidden=!data.hasMsKey;
+  $('msKey').placeholder=data.hasMsKey?'已保存，留空沿用':'请输入 Azure 密钥';
+  const target=data.options.target;
+  if(target && ![...$('target').options].some(o=>o.value===target))$('target').add(new Option(target,target));
+  for(const name of names){
+    if(flags.includes(name)) $(name).checked = Boolean(data.options[name]);
+    else $(name).value = data.options[name] || '';
+  }
+  $('key').placeholder = data.hasKey ? '已保存，地址不变时留空沿用' : '本地服务可留空';
+  $('remove').hidden = !data.hasKey;
+  current = data.configVersion;
+  display();
+  dirty = false;
+  $('controls').disabled = $('save').disabled = false;
+}
+async function sync(action, reload=false){
+  if(busy) return;
+  const id = ++request;
+  const options = Object.fromEntries(names.map(n => [n,flags.includes(n)?$(n).checked:$(n).value]));
+  if(action){busy=true;$('controls').disabled=$('save').disabled=true;}
+  try{
+    const response=await fetch('/api/ai?revision=status',{
+      headers:{'X-Toolbox-AI':'1','Content-Type':'application/json'},
+      method:action?'POST':'GET',body:action?JSON.stringify({action,configVersion:current,options:action==='save'?options:undefined}):undefined,
+      signal:AbortSignal.timeout(5000)
+    });
+    const data=await response.json();
+    if(id!==request)return;
+    if(!response.ok)throw Error(data.error);
+    if(reload||action==='save'||(!dirty && current!==data.configVersion))fill(data);
+    if(dirty && current!==data.configVersion)$('message').textContent='其他窗口已更改设置。请保留草稿内容，重新读取后再编辑。';
+    $('state').textContent=!data.options.enabled&&!data.options.translate?'处理已关闭 · 保留原字幕':!data.session?'已启用 · 等待字幕':(data.busy?'处理中':'已处理')+'　'+data.done+' / '+data.total+' 句';
+    const m=data.metrics;
+    $('metrics').textContent=m ? [
+      '缓存 '+m.cached+' 句', '处理批次 '+m.requests+' 次', '并发峰值 '+m.peak, '重试 '+m.retries+' 次',
+      m.firstMs && '首批 '+(m.firstMs/1000).toFixed(2)+' 秒',
+      m.elapsedMs && '总计 '+(m.elapsedMs/1000).toFixed(2)+' 秒',
+      m.usageReports && '推理 Token '+m.reasoningTokens
+    ].filter(Boolean).join('　') : '';
+    $('warning').textContent=data.error;
+    $('progress').max=data.total||1;
+    $('progress').value=data.done;
+    if(action||reload)$('message').textContent=action==='save'?'已保存，当前来源立即生效':action==='clear'?'缓存已清空':action==='retry'?'已重新调度':'已读取网关设置';
+  }catch(e){
+    if(id===request){$('message').textContent=action?e.message:'无法连接，请检查托盘网关';if(!action)$('state').textContent=e.message;}
+  }finally{if(action){busy=false;$('controls').disabled=$('save').disabled=false;}}
+}
+$('off').onclick=()=>{for(const key of ['enabled','correct','segment','translate'])$(key).checked=false;changed();};
+$('form').oninput=changed;
+function changed(){display();dirty=true;$('message').textContent='有未保存的修改';};
+$('form').onsubmit=e=>{e.preventDefault();sync('save');};
+$('reset').onclick=()=>sync(null,true);
+$('retry').onclick=()=>sync('retry');
+$('clear').onclick=()=>{if(confirm('删除所有智能字幕缓存？启用时将重新请求所选服务，可能产生费用。'))sync('clear');};
+sync(null,true);
+setInterval(()=>{if(!document.hidden)sync();},2000);
+</script></html>

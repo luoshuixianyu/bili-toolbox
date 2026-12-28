@@ -23,3 +23,13 @@ hub/BiliHubTray.old.exe
 hub/BiliHubTray.new.exe
 
 # 注意：dist/ 与 hub/BiliHubTray.exe 按第一个版本需要提交，勿忽略
+# 开发环境、运行时密钥与本机字幕缓存
+.vscode/
+.env
+.env.*
+*.pem
+*.key
+hub/BiliHubTray.next.exe
+hub/**/settings.json
+hub/**/cache/
+BiliHubTray/

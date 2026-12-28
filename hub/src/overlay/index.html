@@ -120,7 +120,7 @@
       cur.textContent=line.text;
       $('prev').textContent=(window.__lines&&idx>0)?window.__lines[idx-1].text:(snap.prev||'');
       $('next').textContent=(window.__lines&&idx>=0&&idx+1<window.__lines.length)?window.__lines[idx+1].text:(snap.next||'');
-      $('trans').textContent=(window.__tLines&&window.__tLines.length)?nearest(window.__tLines,t):(snap.translation||'');
+      $('trans').textContent=line.translation||snap.translation||'';
       cur.style.opacity='.35'; cur.style.transform='translateY(4px)';
       requestAnimationFrame(function(){cur.style.opacity='1';cur.style.transform='none';});
     }else{

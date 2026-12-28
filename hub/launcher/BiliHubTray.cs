@@ -13,6 +13,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
+
 namespace BiliHubTray
 {
     internal static class Program
@@ -66,11 +69,11 @@ namespace BiliHubTray
         private ToolStripMenuItem _autoStartItem;
         private ToolStripMenuItem _lyricItem;
         private ToolStripMenuItem _lockLyricItem;
-        private ToolStripMenuItem _lightLyricItem;
         private ToolStripMenuItem _closeLyricItem;
         private LyricForm _lyric;
         private System.Windows.Forms.Timer _startTimer;
 
+        private DateTime _lastRecovery = DateTime.MinValue;
         private Process _child;
         private bool _externalGateway;
         private volatile bool _busy;
@@ -117,7 +120,6 @@ namespace BiliHubTray
             _statusItem.Enabled = false;
             _lyricItem = new ToolStripMenuItem("显示歌词窗", null, delegate { ToggleLyric(); });
             _lockLyricItem = new ToolStripMenuItem("锁定歌词窗", null, delegate { ToggleLyricLock(); });
-            _lightLyricItem = new ToolStripMenuItem("浅色歌词窗", null, delegate { ToggleLyricTheme(); });
             _closeLyricItem = new ToolStripMenuItem("关闭歌词窗", null, delegate { if (_lyric != null) _lyric.Hide(); });
 
             ToolStripMenuItem openItem = new ToolStripMenuItem("打开状态页", null, delegate { OpenUrl(_healthUrl); });
@@ -132,8 +134,10 @@ namespace BiliHubTray
             _menu.Items.Add(_lyricItem);
             _menu.Items.Add(_lockLyricItem);
             _menu.Items.Add(_lyric.MakeLayoutMenu());
-            _menu.Items.Add(_lightLyricItem);
+            _menu.Items.Add(_lyric.MakeThemeMenu());
+            _menu.Items.Add(_lyric.MakeSizeMenu());
             _menu.Items.Add(_closeLyricItem);
+            _menu.Items.Add("智能字幕设置", null, delegate { OpenUrl("http://127.0.0.1:" + _port + "/settings"); });
             _menu.Items.Add(openItem);
             _menu.Items.Add(_restartItem);
             _menu.Items.Add(logItem);
@@ -145,7 +149,6 @@ namespace BiliHubTray
                 UpdateAutoStartCheck();
                 _lyricItem.Checked = _lyric != null && _lyric.Visible;
                 _lockLyricItem.Checked = _lyric != null && _lyric.Locked;
-                _lightLyricItem.Checked = _lyric != null && _lyric.Light;
             };
 
             _tray = new NotifyIcon();
@@ -279,6 +282,18 @@ namespace BiliHubTray
             int code = 0;
             try { code = p.ExitCode; } catch { }
             _log.Write("launcher", "后端意外退出，exit=" + code);
+            if (_busy) return; // 启动阶段由 DoStart 的健康检查统一报错
+            if (code == 1 && !_externalGateway && (DateTime.UtcNow - _lastRecovery).TotalMinutes >= 10)
+            {
+                _lastRecovery = DateTime.UtcNow;
+                _log.Write("launcher", "运行时异常，尝试自动恢复一次");
+                SetStatus("正在恢复…");
+                ThreadPool.QueueUserWorkItem(delegate {
+                    Thread.Sleep(2000);
+                    if (!_exiting && !_stopping && _child == null && !_busy) KickStart();
+                });
+                return;
+            }
             SetStatus("已停止");
             Balloon("字幕后端已退出，可在托盘菜单点「重启后端」。", ToolTipIcon.Warning);
         }
@@ -526,13 +541,6 @@ namespace BiliHubTray
             _lockLyricItem.Checked = _lyric.Locked;
         }
 
-        private void ToggleLyricTheme()
-        {
-            if (_lyric == null) return;
-            _lyric.SetLight(!_lyric.Light);
-            _lightLyricItem.Checked = _lyric.Light;
-        }
-
         private static void OpenUrl(string url)
         {
             try
@@ -746,7 +754,9 @@ namespace BiliHubTray
         private string _lastKey = string.Empty;
         private bool _allowClose;
         private bool _locked;
-        private bool _light;
+        private string _theme = "dark";
+        private bool _light { get { return _theme == "light"; } }
+        private bool Glass { get { return _theme == "transparent"; } }
         private long _lastWindowSeq;
 
         public LyricForm(string url, LogSink log)
@@ -758,7 +768,8 @@ namespace BiliHubTray
             TopMost = true;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
-            DoubleBuffered = true;
+            // 窗口由预乘 Alpha 位图直接合成，不使用色键或系统边框。
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
 
             _configPath = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -766,15 +777,12 @@ namespace BiliHubTray
 
             MinimumSize = new Size(300, 116);
             Size = new Size(700, 158);
-            SetStyle(ControlStyles.ResizeRedraw | ControlStyles.OptimizedDoubleBuffer, true);
             LoadConfig();
             ApplyTheme();
-            UpdateShape();
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.Items.Add(MakeLayoutMenu());
-            ToolStripMenuItem light = new ToolStripMenuItem("浅色歌词窗", null, delegate { SetLight(!_light); });
-            menu.Opening += delegate { light.Checked = _light; };
-            menu.Items.Add(light);
+            menu.Items.Add(MakeThemeMenu());
+            menu.Items.Add(MakeSizeMenu());
             menu.Items.Add("锁定歌词窗", null, delegate { SetLocked(true); });
             menu.Items.Add("隐藏歌词窗", null, delegate { Hide(); });
             ContextMenuStrip = menu;
@@ -788,9 +796,54 @@ namespace BiliHubTray
             get { return _locked; }
         }
 
-        public bool Light
+        private static readonly int[] FontSizes = { 20, 24, 28, 32, 36, 40, 48 };
+        private int _fontPixels = 32;
+
+        public ToolStripMenuItem MakeSizeMenu()
         {
-            get { return _light; }
+            ToolStripMenuItem menu = new ToolStripMenuItem("歌词字号");
+            for (int i = 0; i < FontSizes.Length; i++)
+            {
+                int px = FontSizes[i];
+                ToolStripMenuItem item = new ToolStripMenuItem(px + " px" + (px == 32 ? "（默认）" : ""), null, delegate {
+                    if (_fontPixels == px) return;
+                    _fontPixels = px;
+                    // 增大字号时按当前行数留够高度，保留用户设定的宽度。
+                    int rows = _arrangement == Arrangement.Solo ? 0 : _arrangement == Arrangement.Pair ? 1 : 2;
+                    if (_verse != null && !string.IsNullOrWhiteSpace(_verse.Secondary)) rows++;
+                    int needed = 22 + (int)Math.Ceiling(px * 1.68) + rows * (int)Math.Ceiling(px * 0.94);
+                    if (Height < needed)
+                    {
+                        Rectangle area = Screen.FromControl(this).WorkingArea;
+                        Bounds = new Rectangle(Left, Math.Max(area.Top, Math.Min(Top, area.Bottom - needed)), Width, needed);
+                    }
+                    Invalidate();
+                    SaveBounds();
+                });
+                menu.DropDownOpening += delegate { item.Checked = _fontPixels == px; };
+                menu.DropDownItems.Add(item);
+            }
+            return menu;
+        }
+
+        public ToolStripMenuItem MakeThemeMenu()
+        {
+            ToolStripMenuItem menu = new ToolStripMenuItem("歌词窗背景");
+            string[] keys = { "dark", "light", "transparent" };
+            string[] names = { "深色", "浅色", "透明底" };
+            for (int i = 0; i < keys.Length; i++)
+            {
+                string key = keys[i];
+                ToolStripMenuItem item = new ToolStripMenuItem(names[i], null, delegate {
+                    if (_theme == key) return;
+                    _theme = key;
+                    ApplyTheme();
+                    SaveBounds();
+                });
+                menu.DropDownOpening += delegate { item.Checked = _theme == key; };
+                menu.DropDownItems.Add(item);
+            }
+            return menu;
         }
 
         public void CloseForExit()
@@ -831,16 +884,58 @@ namespace BiliHubTray
             return path;
         }
 
-        private void UpdateShape()
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        private struct Blend { public byte Operation, Flags, Opacity, Format; }
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr dest, IntPtr pos,
+            ref Size size, IntPtr source, ref Point origin, int key, ref Blend blend, int flags);
+        [DllImport("gdi32.dll")] private static extern IntPtr CreateCompatibleDC(IntPtr dc);
+        [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr dc);
+        [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr obj);
+        [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
+
+        protected override CreateParams CreateParams
         {
-            if (ClientSize.Width < 40 || ClientSize.Height < 40) return;
-            using (GraphicsPath path = Outline()) Region = new Region(path);
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= WS_EX_LAYERED;
+                cp.ClassStyle &= ~0x20000; // CS_DROPSHADOW
+                return cp;
+            }
         }
 
-        protected override void OnResize(EventArgs e)
+        protected override void OnPaintBackground(PaintEventArgs e) { }
+
+        protected override void OnPaint(PaintEventArgs e)
         {
-            base.OnResize(e);
-            UpdateShape();
+            Size size = ClientSize;
+            if (size.Width < 100 || size.Height < 60) return;
+            using (Bitmap bitmap = new Bitmap(size.Width, size.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
+            {
+                using (Graphics canvas = Graphics.FromImage(bitmap))
+                {
+                    canvas.Clear(Color.Transparent);
+                    canvas.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                    DrawLyrics(canvas);
+                }
+                IntPtr pixels = bitmap.GetHbitmap(Color.FromArgb(0));
+                IntPtr dc = CreateCompatibleDC(IntPtr.Zero);
+                IntPtr previous = SelectObject(dc, pixels);
+                try
+                {
+                    Point origin = Point.Empty;
+                    Blend blend = new Blend { Opacity = (byte)(Glass ? 255 : _light ? 247 : 237), Format = 1 };
+                    if (!UpdateLayeredWindow(Handle, IntPtr.Zero, IntPtr.Zero, ref size, dc, ref origin, 0, ref blend, 2))
+                        _log.Write("launcher", "歌词窗合成失败 " + Marshal.GetLastWin32Error());
+                }
+                finally
+                {
+                    SelectObject(dc, previous);
+                    DeleteObject(pixels);
+                    DeleteDC(dc);
+                }
+            }
         }
 
         private void DrawLineText(Graphics g, string text, int y, int height, float size, Color color, bool primary)
@@ -849,42 +944,42 @@ namespace BiliHubTray
             int pad = !_locked && y < LockBox.Bottom && y + height > LockBox.Top ? 48 : 18;
             Rectangle box = new Rectangle(pad, y, ClientSize.Width - 2 * pad, height);
             FontStyle style = primary ? FontStyle.Bold : FontStyle.Regular;
-            TextFormatFlags flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
-                TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding;
+            bool wrap = false;
             text = text.Replace('\n', ' ').Replace('\r', ' ').Trim();
-            float min = primary ? 16 : 12;
+            float min = Math.Min(size, primary ? 16 : 12);
             using (Font probe = new Font("Microsoft YaHei UI", size, style, GraphicsUnit.Pixel))
             {
-                int width = TextRenderer.MeasureText(g, text, probe, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width;
+                float width = g.MeasureString(text, probe).Width;
                 if (width > box.Width)
                 {
-                    bool wrap = primary && height >= 46 && width * min > box.Width * size;
+                    wrap = primary && height >= 46 && width * min > box.Width * size;
                     float scale = wrap ? 1.88f : 1f;
                     size = Math.Max(min, Math.Min(size, Math.Min(height / (wrap ? 2.85f : 1.4f), size * box.Width * scale / width)));
-                    flags |= wrap ? TextFormatFlags.WordBreak : TextFormatFlags.SingleLine;
                 }
-                else flags |= TextFormatFlags.SingleLine;
             }
             using (Font font = new Font("Microsoft YaHei UI", size, style, GraphicsUnit.Pixel))
-                TextRenderer.DrawText(g, text, font, box, color, flags);
+            using (Brush ink = new SolidBrush(color))
+            using (StringFormat layout = new StringFormat())
+            {
+                layout.Alignment = layout.LineAlignment = StringAlignment.Center;
+                layout.Trimming = StringTrimming.EllipsisCharacter;
+                if (!wrap) layout.FormatFlags |= StringFormatFlags.NoWrap;
+                g.DrawString(text, font, ink, box, layout);
+            }
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        private void DrawLyrics(Graphics g)
         {
-            if (ClientSize.Width < 100 || ClientSize.Height < 60) return;
-            Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             Color ink = _light ? Color.FromArgb(31, 52, 66) : Color.FromArgb(247, 248, 246);
             Color muted = _light ? Color.FromArgb(88, 108, 119) : Color.FromArgb(174, 189, 204);
             Color accent = _light ? Color.FromArgb(33, 119, 116) : Color.FromArgb(157, 222, 211);
             Color start = _light ? Color.FromArgb(235, 247, 245) : Color.FromArgb(21, 42, 49);
             Color end = _light ? Color.FromArgb(249, 247, 244) : Color.FromArgb(30, 29, 46);
-            using (LinearGradientBrush wash = new LinearGradientBrush(ClientRectangle, start, end, 18f))
-            using (GraphicsPath outline = Outline())
-            using (Pen stroke = new Pen(Color.FromArgb(65, accent)))
+            if (!Glass)
             {
-                g.FillPath(wash, outline);
-                g.DrawPath(stroke, outline);
+                using (LinearGradientBrush wash = new LinearGradientBrush(ClientRectangle, start, end, 18f))
+                using (GraphicsPath outline = Outline()) g.FillPath(wash, outline);
             }
 
             int h = ClientSize.Height, mid = ClientSize.Width / 2;
@@ -912,12 +1007,12 @@ namespace BiliHubTray
                 bool forward = _arrangement == Arrangement.Forward;
                 bool secondary = !string.IsNullOrWhiteSpace(_verse.Secondary);
                 int count = (center || forward ? 2 : _arrangement == Arrangement.Pair ? 1 : 0) + (secondary ? 1 : 0);
-                int small = Math.Min(34, (h - 54) / Math.Max(1, count));
-                int main = Math.Min(84, h - 20 - small * count);
+                int small = Math.Min((int)Math.Ceiling(_fontPixels * 0.94), (h - 20) * 5 / (9 + 5 * count));
+                int main = Math.Min(Math.Max(84, 2 * _fontPixels), h - 20 - small * count);
                 int y = (h - main - small * count) / 2;
-                float minor = Math.Min(17f, small * 0.59f);
+                float minor = Math.Min(_fontPixels * 0.53f, small * 0.59f);
                 if (center) { DrawLineText(g, _verse.Previous, y, small, minor, muted, false); y += small; }
-                DrawLineText(g, _verse.Current, y, main, Math.Min(32f, main * 0.61f), ink, true);
+                DrawLineText(g, _verse.Current, y, main, Math.Min(_fontPixels, main * 0.61f), ink, true);
                 y += main;
                 if (secondary) { DrawLineText(g, _verse.Secondary, y, small, minor, accent, false); y += small; }
                 if (_arrangement != Arrangement.Solo) DrawLineText(g, _verse.Next, y, small, minor, muted, false);
@@ -926,6 +1021,14 @@ namespace BiliHubTray
 
             if (!_locked)
             {
+                if (Glass)
+                {
+                    using (Pen grip = new Pen(accent, 3f))
+                    {
+                        g.DrawLine(grip, mid - 18, h - 14, mid + 18, h - 14);
+                        g.DrawLine(grip, ClientSize.Width - 10, h - 5, ClientSize.Width - 5, h - 10);
+                    }
+                }
                 Rectangle r = LockBox;
                 int x = r.X + 16, y = r.Y + 16;
                 using (Brush bg = new SolidBrush(Color.FromArgb(_hoverLock ? 48 : 18, accent)))
@@ -990,14 +1093,6 @@ namespace BiliHubTray
             if (IsHandleCreated) ApplyLockStyle();
         }
 
-        public void SetLight(bool light)
-        {
-            if (_light == light) return;
-            _light = light;
-            ApplyTheme();
-            SaveBounds();
-        }
-
         private void ApplyLockStyle()
         {
             if (!IsHandleCreated) return;
@@ -1017,8 +1112,6 @@ namespace BiliHubTray
 
         private void ApplyTheme()
         {
-            BackColor = _light ? Color.WhiteSmoke : Color.FromArgb(21, 35, 44);
-            Opacity = _light ? 0.97 : 0.93;
             Invalidate();
         }
 
@@ -1190,7 +1283,11 @@ namespace BiliHubTray
                 {
                     Dictionary<string, object> json = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(
                         File.ReadAllText(_configPath, Encoding.UTF8));
-                    _light = Str(json, "theme") == "light";
+                    int px;
+                    if (int.TryParse(Str(json, "fontPixels"), out px) && Array.IndexOf(FontSizes, px) >= 0)
+                        _fontPixels = px;
+                    string theme = Str(json, "theme");
+                    _theme = theme == "light" || theme == "transparent" ? theme : "dark";
                     Arrangement mode;
                     if (Enum.TryParse(Str(json, "arrangement"), out mode) && Enum.IsDefined(typeof(Arrangement), mode))
                         _arrangement = mode;
@@ -1233,7 +1330,8 @@ namespace BiliHubTray
                 json["width"] = Bounds.Width;
                 json["height"] = Bounds.Height;
                 json["arrangement"] = _arrangement.ToString();
-                json["theme"] = _light ? "light" : "dark";
+                json["theme"] = _theme;
+                json["fontPixels"] = _fontPixels;
                 File.WriteAllText(_configPath, new JavaScriptSerializer().Serialize(json), Encoding.UTF8);
             }
             catch (Exception ex)
