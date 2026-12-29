@@ -3,11 +3,11 @@ import type { LineView } from '../lib/messaging/protocol';
 
 interface Options {
   enabled: boolean; correct: boolean; translate: boolean; segment: boolean;
-  target: string;
+  target: string; correctionMode: 'daily' | 'lyrics';
 }
 interface Status {
   options: Options; configVersion: number; session?: string; revision: number;
-  lines?: LineView[]; done: number; total: number; busy: boolean; error: string;
+  metrics?: { cached: number; changed: number; editHits: number }; lines?: LineView[]; done: number; total: number; busy: boolean; error: string;
 }
 export interface Preview { session?: string; lines: LineView[] }
 
@@ -73,26 +73,50 @@ export function SmartSubtitles({ endpoint, preview }: { endpoint: string; previe
     简体中文:'简体中文', 繁體中文:'繁體中文', English:'英语', 日本語:'日语', 한국어:'韩语',
     fr:'法语', de:'德语', es:'西班牙语', ru:'俄语', pt:'葡萄牙语',
   };
-  const controls = [['enabled','智能字幕'],['translate','双语翻译'],['correct','校正原文'],['segment','智能断句']] as const;
+  const toggle = (key: 'enabled'|'translate'|'correct'|'segment', label: string) => options && (
+    <label className="tb-check">
+      <input type="checkbox" checked={options[key]} aria-expanded={key === 'enabled' ? options.enabled : undefined}
+        onChange={e => {
+          const checked = e.target.checked;
+          const patch: Partial<Options> = { [key]:checked };
+          if (key === 'enabled' && checked && !options.correct && !options.segment) patch.correct = true;
+          if (!checked && ((key === 'correct' && !options.segment) || (key === 'segment' && !options.correct))) patch.enabled = false;
+          void update(patch);
+        }}/>{label}
+    </label>
+  );
+  const active = options?.enabled || options?.translate;
+  const task = options?.translate ? options.enabled ? '处理与翻译' : '翻译' : '处理';
+  const metrics = status?.metrics;
+  const progress = status && active && status.total > 0
+    ? status.busy ? task + ' ' + status.done + '/' + status.total
+      : status.done === status.total ? '完成 ' + status.done + ' 句' +
+        (options?.enabled && options.correct && metrics?.changed != null ? ' · 改动 ' + metrics.changed : '')
+      : '完成 ' + status.done + '/' + status.total
+    : '';
   return <section className="tb-card tb-smart">
     <div className="tb-smart-head">
       <strong>字幕处理</strong>
-      <span className="tb-muted" role="status">{saving ? '同步中…' : !status ? '网关未连接' :
-        status.session ? status.done + ' / ' + status.total : ''}</span>
+      <span className="tb-muted" title={metrics ? `整句缓存 ${metrics.cached} · 复用校正 ${metrics.editHits || 0}` : undefined}>
+        {saving ? '同步中…' : !status ? '网关未连接' : progress}</span>
       <a href={base + '/settings'} target="_blank" rel="noreferrer">后端管理 ↗</a>
     </div>
-    {status?.busy && <progress value={status.done} max={status.total || 1}/>}
+    {status?.busy && <progress aria-label={task} value={status.done} max={status.total || 1}/>}
     {options && status?.configVersion && <fieldset disabled={saving}>
-      {controls.map(([key,label]) =>
-        <label className="tb-check" key={key}>
-          <input type="checkbox" checked={options[key]} onChange={e => {
-            const checked = e.target.checked;
-            const patch: Partial<Options> = { [key]:checked };
-            if (key === 'enabled' && checked && !options.correct && !options.segment) patch.correct = true;
-            if (!checked && ((key==='correct' && !options.segment) || (key==='segment' && !options.correct))) patch.enabled=false;
-            void update(patch);
-          }}/>{label}
-        </label>)}
+      {toggle('enabled','智能字幕')}
+      {toggle('translate','双语翻译')}
+      {options.enabled && <div className="tb-ai-options">
+        {toggle('correct','校正原文')}
+        {toggle('segment','智能断句')}
+        {options.correct && (options.correctionMode ?
+          <div className="tb-modes" role="group" aria-label="原文校正模式">
+            {(['daily','lyrics'] as const).map(mode =>
+              <button type="button" key={mode} aria-pressed={mode === options.correctionMode}
+                onClick={()=>{ if (mode !== options.correctionMode) void update({correctionMode:mode}); }}>
+                {mode === 'daily' ? '日常模式' : '歌词模式'}
+              </button>)}
+          </div> : <small className="tb-muted">重启新版网关后可选择校正模式</small>)}
+      </div>}
       {options.translate && <label className="tb-row tb-language">目标语言
         <select className="tb-select" value={options.target} onChange={e=>void update({target:e.target.value})}>
           {!Object.hasOwn(langs,options.target) && <option>{options.target}</option>}

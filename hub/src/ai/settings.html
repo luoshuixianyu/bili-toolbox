@@ -17,8 +17,9 @@ summary{cursor:pointer;color:#91e3d1}pre{white-space:pre-wrap;overflow-wrap:anyw
 <section><h2>智能字幕</h2>
 <label><input type="checkbox" id="enabled">启用智能字幕</label>
 <label><input id="correct" type="checkbox">校正原文</label>
+<label id="modeRow">校正模式<select id="correctionMode"><option value="daily">日常模式</option><option value="lyrics">歌词模式</option></select></label>
 <label><input id="segment" type="checkbox">智能断句</label>
-<p>开启智能字幕时至少选择一项。译文由独立服务生成。侧栏的总结和提问只在确认发送时调用模型，不受此开关影响。</p></section>
+<p>日常模式校正错字、标点与专名。歌词模式保留反复、衬词与混唱。两种模式都调用已配置的模型。开启智能字幕时至少选择一项。译文由独立服务生成。侧栏的总结和提问只在确认发送时调用模型，不受此开关影响。</p></section>
 <section><h2>模型服务</h2>
 <label>兼容 API 地址<input id="url" type="url" required placeholder="https://example.com/v1"></label>
 <small>支持 /v1、/chat/completions 或完整 /responses 地址。</small>
@@ -54,8 +55,8 @@ summary{cursor:pointer;color:#91e3d1}pre{white-space:pre-wrap;overflow-wrap:anyw
 <script>
 const $ = id => document.getElementById(id);
 const flags = ['enabled','correct','segment','translate','clearKey','clearMsKey'];
-const names = [...flags,'url','model','target','key','glossary','msKey','region','translator','sourceLang'];
-const labels={summaryPrompt:'视频总结（单独发送）',questionPrompt:'字幕提问（单独发送）',systemPrompt:'总体规则',correctPrompt:'校正原文时',preservePrompt:'不校正时',segmentPrompt:'智能断句时',singlePrompt:'不分句时',glossaryPrompt:'术语表模板',prompt:'补充提示词',formatPrompt:'输出格式'};
+const names = [...flags,'correctionMode','url','model','target','key','glossary','msKey','region','translator','sourceLang'];
+const labels={summaryPrompt:'视频总结（单独发送）',questionPrompt:'字幕提问（单独发送）',systemPrompt:'总体规则',correctPrompt:'日常模式',lyricsPrompt:'歌词模式',preservePrompt:'不校正时',segmentPrompt:'智能断句时',singlePrompt:'不分句时',glossaryPrompt:'术语表模板',prompt:'补充提示词',formatPrompt:'输出格式'};
 function editors(defaults){
   if(!defaults)throw Error('请重启后端以加载提示词');
   if($('systemPrompt'))return;
@@ -77,7 +78,8 @@ function display(){
   $('azure').hidden=$('translator').value!=='microsoft';
   $('memory').hidden=!$('azure').hidden;
   const v=k=>$(k).value;
-  $('preview').textContent=[v('systemPrompt'),v($('correct').checked?'correctPrompt':'preservePrompt'),
+  $('modeRow').hidden=!$('correct').checked;
+  $('preview').textContent=[v('systemPrompt'),v($('correct').checked?(v('correctionMode')==='lyrics'?'lyricsPrompt':'correctPrompt'):'preservePrompt'),
     v($('segment').checked?'segmentPrompt':'singlePrompt'),v('glossaryPrompt').replace('{glossary}',()=>v('glossary')),v('prompt'),v('formatPrompt')].filter(Boolean).join('\n');
 }
 let dirty = false, current = null, request = 0, busy = false;
@@ -118,7 +120,7 @@ async function sync(action, reload=false){
     $('state').textContent=!data.options.enabled&&!data.options.translate?'处理已关闭 · 保留原字幕':!data.session?'已启用 · 等待字幕':(data.busy?'处理中':'已处理')+'　'+data.done+' / '+data.total+' 句';
     const m=data.metrics;
     $('metrics').textContent=m ? [
-      '缓存 '+m.cached+' 句', '处理批次 '+m.requests+' 次', '并发峰值 '+m.peak, '重试 '+m.retries+' 次',
+      '原文改动 '+m.changed+' 句','复用 AI '+m.editHits+' 句','缓存 '+m.cached+' 句', '处理批次 '+m.requests+' 次', '并发峰值 '+m.peak, '重试 '+m.retries+' 次',
       m.firstMs && '首批 '+(m.firstMs/1000).toFixed(2)+' 秒',
       m.elapsedMs && '总计 '+(m.elapsedMs/1000).toFixed(2)+' 秒',
       m.usageReports && '推理 Token '+m.reasoningTokens

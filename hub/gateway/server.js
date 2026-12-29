@@ -131,8 +131,9 @@ function createServer(config, opts) {
     if (!view) return;
     const snap = snapshot();
     bus.emit('subtitle', snap);
-    // Only transports with an in-place lyrics refresh can receive progressive edits.
+    // Stage must merge updates because replacing a media session resets its clock.
     for (const adapter of host.adapters) {
+      if (adapter.enabled && adapter.name === 'stageMedia') adapter.refreshLyrics(view);
       if (adapter.enabled && ['playerCap', 'nowPlaying'].includes(adapter.name)) {
         Promise.resolve(adapter.onSubtitle(view, snap)).catch(e => log(e.message));
       }
@@ -312,7 +313,7 @@ function createServer(config, opts) {
     if (req.method === 'GET' && pathname === '/api/health') {
       return sendJson(res, 200, {
         ok: true,
-        version: '1.0.0',
+        version: '1.1.0',
         uptimeSec: Math.round(process.uptime()),
         hasSubtitle: Boolean(state.set),
         lastPushAt: state.lastPushAt,

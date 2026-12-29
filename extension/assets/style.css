@@ -503,7 +503,16 @@ html[data-theme='light'] body.overlay-body {
   color:var(--tb-accent);
 }
 .tb-language { grid-column:1/-1; color:var(--tb-muted); font-size:12px; }
-.tb-smart progress { height:5px; width:100%; }
+.tb-smart-head { flex-wrap:wrap; }
+.tb-smart-head span { font-size:11px; font-variant-numeric:tabular-nums; }
+.tb-ai-options, .tb-modes {
+  grid-column:1/-1; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px;
+}
+.tb-ai-options { padding-left:8px; border-left:2px solid var(--tb-accent2); }
+.tb-modes { padding:3px; background:var(--tb-card2); border-radius:9px; }
+.tb-modes button { cursor:pointer; color:inherit; background:transparent; border:0; border-radius:7px; padding:6px 0; font-size:12px; }
+.tb-modes button[aria-pressed=true] { color:var(--tb-accent); background:var(--tb-card); font-weight:600; }
+.tb-smart progress { height:3px; width:100%; }
 input, progress { accent-color:var(--tb-accent2); }
 .tb-now { background:linear-gradient(125deg,color-mix(in srgb,var(--tb-accent2) 12%,var(--tb-card)),var(--tb-card) 66%); }
 .tb-now .tb-progress div { background:linear-gradient(90deg,#357cf3,#29c9bd); }

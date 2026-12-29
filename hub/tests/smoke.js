@@ -192,6 +192,20 @@ async function main() {
     assert.ok(body.lyricsText.startsWith('[00:00.50]'));
     assert.strictEqual(body.title, set.title);
   });
+  ok('Stage 双语保留每句起止时间，英文译文不作为罗马音', () => {
+    const pair = { from: 15.25, to: 18.1, text: '现在开始', translation: 'Let us begin' };
+    const body = sm.buildSessionBody({ lines: [pair] }, { durationMs: 42000 });
+    const doc = JSON.parse(body.lyricsText);
+    assert.equal(doc.format, 'folia-lyricdata');
+    assert.equal(doc.version, 1);
+    const line = doc.lyrics.lines[0];
+    assert.equal(line.fullText, pair.text);
+    assert.equal(line.translation, pair.translation);
+    assert.equal(line.startTime, pair.from);
+    assert.equal(line.endTime, pair.to);
+    assert.equal(line.words[0].text, pair.text);
+    assert.ok(body.audioUrl.endsWith('ms=42000'));
+  });
   ok('Stage 媒体控制决策', () => {
     const first = sm.decideControl({ t: null, paused: null }, { t: 2, paused: false });
     assert.strictEqual(first.events.length, 0);
@@ -326,10 +340,46 @@ async function main() {
   assert.ok(seen.some(r => r.method === 'POST' && r.url === '/stage/player/control'
     && r.body.action === 'pause'), '暂停应下发 pause');
   assert.ok(seen.some(r => r.method === 'GET' && r.url === '/stage/player/time'), '应读取播放器时间');
+  const translated = { ...set, lines: set.lines.map(l => ({...l, translation:'Translation'})),
+    translationLines: set.lines.map(l => ({from:l.from, text:'Translation'})) };
+  sma.refreshLyrics(translated);
+  sma.refreshLyrics(translated);
+  sma.onClock({t:27, paused:true, durationMs:42000});
+  await new Promise(r => setTimeout(r, 2200));
+  const sessions = seen.filter(r => r.url === '/stage/session');
+  assert.equal(sessions.length, 2);
+  assert.equal(JSON.parse(sessions[1].body.lyricsText).lyrics.lines[0].translation, 'Translation');
+  const replay = seen.slice(seen.indexOf(sessions[1])+1);
+  assert.ok(replay.some(r => r.body?.positionMs === 27000));
+  assert.ok(replay.some(r => r.body?.action === 'pause'));
+  sma.refreshLyrics(set);
   sma.onEnd();
   await new Promise(r => setTimeout(r, 100));
   assert.ok(seen.some(r => r.method === 'DELETE' && r.url === '/stage/state'), '结束应清理 Stage 状态');
   sma.close();
+  // 模拟用户从 PlayerCap 切回 Stage。Folia 只在 Stage 启用后写出连接文件。
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'stage-switch-'));
+  const connectionFile = path.join(dir, 'connection.json');
+  const switched = sm.createStageMediaAdapter({enabled:true, autoDiscover:false, connectionFile,
+    baseUrl:fakeBase, publicBase:'http://127.0.0.1:17860'}, () => {});
+  try {
+    seen.length = 0;
+    switched.onSubtitle(set, {t:8, paused:true, durationMs:42000});
+    switched.refreshLyrics(translated);
+    await new Promise(r => setTimeout(r, 150));
+    assert.equal(seen.length, 0);
+    fs.writeFileSync(connectionFile, JSON.stringify({token:'test', baseUrl:fakeBase}));
+    switched.onClock({t:35, paused:true, durationMs:42000});
+    await new Promise(r => setTimeout(r, 3000));
+    const calls = seen.filter(r => r.url === '/stage/session');
+    assert.equal(calls.length, 1);
+    assert.equal(JSON.parse(calls[0].body.lyricsText).lyrics.lines[0].translation, 'Translation');
+    assert.ok(seen.some(r => r.body?.positionMs === 35000));
+    assert.ok(seen.some(r => r.body?.action === 'pause'));
+  } finally {
+    switched.close();
+    fs.rmSync(dir, {recursive:true, force:true});
+  }
   await new Promise(r => fake.close(r));
   console.log('  ✓ stageMedia 会话语义（session / seek / pause / time / delete）');
 

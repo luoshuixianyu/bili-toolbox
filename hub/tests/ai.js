@@ -89,7 +89,7 @@ async function main() {
     } finally { broken.close(); }
     const initial = await api('/api/ai');
     for (const key of ['enabled','correct','segment','translate']) assert.equal(initial.options[key],false);
-    assert.equal(Object.keys(initial.prompts).length,10);
+    assert.equal(Object.keys(initial.prompts).length,11);
     const options = { translator:'microsoft',msKey:'ms-only',target:'English',correctPrompt:'修正专有名词',url: 'http://127.0.0.1:' + model.address().port + '/v1', model: 'test', enabled: true,
       segment: true, translate: true, correct: true, key: 'test-only', glossary: 'Codex', prompt: 'simple English' };
     const save = async changes => api('/api/ai', { action: 'save',
@@ -160,15 +160,23 @@ async function main() {
     assert.equal((await api('/api/now')).line.text,'X sample 2');
     await save({ url: options.url + '/responses/' });
     await until(async () => (await api('/api/now')).translation === 'Test');
-    transient = true;
+    const prior = modelCalls;
     await save({ target: 'French' });
+    await until(async () => (await api('/api/ai')).done === 22);
+    assert.equal(modelCalls, prior);
+    assert.equal((await api('/api/ai')).metrics.editHits,22);
+    transient = true;
+    await quick(await api('/api/ai'),{correctionMode:'lyrics'});
     await until(async () => (await api('/api/ai')).done === 22);
     const metrics = (await api('/api/ai')).metrics;
     assert.equal(metrics.peak, 2);
     assert(metrics.retries >= 1);
     assert.equal(metrics.cached, 0);
+    assert(calls.at(-1).prompt.includes(initial.prompts.lyricsPrompt));
+    assert(!calls.at(-1).prompt.includes(options.correctPrompt));
+    assert.equal(metrics.changed,22);
     fail = true;
-    await save({ target: 'ja' });
+    await save({ target: 'ja', correctPrompt:'force new model request' });
     await until(async () => (await api('/api/ai')).error === 'HTTP 429');
     assert.equal((await api('/api/now')).line.text, 'X sample 2');
     const before = modelCalls;
@@ -177,6 +185,14 @@ async function main() {
     assert.equal((await api('/api/now')).translation, '独立翻译');
     assert.equal(modelCalls,before);
     assert.equal(memoryCalls,22);
+    const { translate } = require('../src/ai/translate');
+    const memo = new Map();
+    const parts = ['repeat','unique','repeat','repeat'].map(text=>({text}));
+    const cfg = {translator:'mymemory',sourceLang:'en',target:'zh-CN'};
+    await Promise.all([translate(parts.slice(0,2),cfg,'en',undefined,memo),
+      translate(parts.slice(2),cfg,'en',undefined,memo)]);
+    assert.equal(memoryCalls,24);
+    assert(parts.every(p=>p.translation==='独立翻译'));
     assert(!validate({ parts: [{ text: 'rewrite' }] }, 'original', { correct: false }));
     const denied = await fetch(base + '/api/ai', { headers: { Origin: 'https://example.org','X-Toolbox-AI':'1' } });
     assert.equal(denied.status, 403);

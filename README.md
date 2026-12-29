@@ -20,7 +20,7 @@ The extension reads existing captions, including platform-generated subtitles. I
 
 ## 安装与升级
 
-1. 在 [v1.0.0 发布页](https://github.com/luoshuixianyu/bili-toolbox/releases/tag/v1.0.0) 下载 **bili-toolbox-1.0.0-windows.zip** 并解压。GitHub 自动生成的 Source code (zip) 也包含构建好的扩展和托盘程序。
+1. 在 [v1.1.0 发布页](https://github.com/luoshuixianyu/bili-toolbox/releases/tag/v1.1.0) 下载 **bili-toolbox-1.1.0-windows.zip** 并解压。GitHub 自动生成的 Source code (zip) 也包含构建好的扩展和托盘程序。
 2. 打开 `edge://extensions` 或 `chrome://extensions`，开启开发者模式，点击「加载已解压的扩展程序」，选择解压后的 `dist/chrome-mv3`。
 3. 打开有字幕的视频，点击工具栏的「哔哩工具箱」图标。已打开的播放页请刷新一次。
 
@@ -32,7 +32,7 @@ The extension reads existing captions, including platform-generated subtitles. I
 
 - **字幕桥接**可以切换字幕轨、跳到上一句或下一句、调节显示偏移。点击「导出字幕」即可下载当前整轨 SRT，包含已有译文。若翻译尚未结束，请等处理完成再导出完整双语字幕。
 - **AI 总结 / 提问**会打开弹窗。选择视频总结或输入问题，确认后才向配置的模型发送整轨字幕。此功能可单独使用，无需打开智能字幕。
-- **字幕处理**中的智能字幕、校正原文、智能断句和双语翻译默认关闭。侧栏勾选后立即生效。音符和常见音频标记过滤默认开启，可在扩展设置中关闭。
+- **字幕处理**中的智能字幕、校正原文、智能断句和双语翻译默认关闭。开启「智能字幕」后，在下方选择「校正原文」或「智能断句」。只需要翻译时，单独勾选「双语翻译」即可。音符和常见音频标记过滤默认开启，可在扩展设置中关闭。
 - **播放来源**在多路视频同时播放时可自动跟随或锁定一路，控制桌面歌词窗与 Folia 的输出。侧栏仍跟随当前标签页。
 
 ## 配置翻译和模型
@@ -42,15 +42,17 @@ The extension reads existing captions, including platform-generated subtitles. I
 | 需求 | 设置方法 |
 | --- | --- |
 | 双语翻译 | 选择 MyMemory 或 Microsoft Translator，再选目标语言。MyMemory 免密钥，有公共额度限制。微软服务需要自己的 Azure 密钥及对应资源区域，可选 F0 免费层。翻译独立于大模型。 |
-| 校正和断句 | 填写兼容 Chat Completions 或 Responses 的地址、模型名和密钥，启用智能字幕并选择校正或断句。 |
+| 校正和断句 | 填写兼容 Chat Completions 或 Responses 的地址、模型名和密钥，启用智能字幕并选择校正或断句。「日常模式」侧重错字、标点和专名，「歌词模式」侧重保留反复、衬词、方言和混唱。两种模式均使用已配置的模型。 |
 | 提示词与术语 | 可编辑术语表和各项提示词，查看与恢复默认值。修改后点击「保存设置」。 |
+
+处理完成后，侧栏显示处理句数和实际改动的原文句数。更换目标语言时，工具箱会复用本机已缓存的校正结果。若要清空缓存，建议先关闭智能字幕和双语翻译并保存，避免立即重新请求。
 
 **数据与费用**　启用翻译或调用模型会把相关字幕发送给所选服务，云端服务可能计费。网关将密钥以明文保存在当前用户的本机设置文件中。请勿分享个人配置、缓存或日志。
 
 ## 歌词窗与页面优化
 
 - **桌面歌词窗**支持四种歌词排列，背景可选深色、浅色或透明底。右键歌词窗或打开托盘菜单，在「歌词字号」选择 20 至 48 px。锁定后鼠标可穿透，从托盘菜单解锁。
-- **Folia 联动**可用 Now Playing、PlayerCap 或 Stage API。要显示增量译文，建议用 Now Playing 或 PlayerCap。Stage Media 保留原轨。
+- **Folia 联动**可用 Now Playing、PlayerCap 或 Stage API。使用妙控窗时，建议选择 Stage API。开启双语翻译后，网关会分批更新双语歌词，并跟随网页播放器同步播放、暂停和跳转进度。
 - **页面优化**支持 B 站合集顺序或倒序播放。「取消关注前确认」默认开启，在 UP 主主页和视频页取关时提示确认。
 
 ## 常见问题

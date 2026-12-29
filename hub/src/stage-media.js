@@ -14,10 +14,27 @@
 const core = require('./core');
 const folia = require('./folia');
 
+// Folia 0.8.2 的本地歌词解析器优先识别 FIA 文档。显式 translation
+// 避免中英双行 LRC 把英语误判为罗马音。时间与 Folia 的 Line 一样用秒。
+function bilingualLyrics(lines) {
+  return JSON.stringify({
+    format: 'folia-lyricdata', version: 1, song: {},
+    lyrics: {
+      isWordByWord: false,
+      lines: lines.filter(l => l.text.trim()).map(l => {
+        const startTime = Math.max(0, l.from);
+        const endTime = Math.max(startTime + 0.001, l.to);
+        return { startTime, endTime, fullText: l.text, translation: l.translation || undefined,
+          words: [{ text: l.text, startTime, endTime }] };
+      }),
+    },
+  });
+}
+
 function buildSessionBody(set, clock, publicBase) {
   const durationMs = Math.max(1000, Math.round(Number((clock && clock.durationMs) || set.durationMs) || 3600000));
   const base = String(publicBase || 'http://127.0.0.1:17860').replace(/\/+$/, '');
-  return {
+  const body = {
     title: set.title || 'Bilibili',
     artist: set.artist || 'Bilibili',
     audioUrl: `${base}/stage-silence.wav?ms=${durationMs}`,
@@ -25,6 +42,14 @@ function buildSessionBody(set, clock, publicBase) {
     lyricsFormat: 'lrc',
     durationMs,
   };
+  if (set.lines.some(l => l.translation)) {
+    const bilingual = { ...body, lyricsText: bilingualLyrics(set.lines) };
+    // Stage 的 JSON 请求限制为 2 MiB。大文档回退到紧凑的单行双语。
+    if (Buffer.byteLength(JSON.stringify(bilingual)) <= 2 * 1024 * 1024) return bilingual;
+    body.lyricsText = core.toLrc(set.lines.map(l => l.translation
+      ? { ...l, text: l.text + '  /  ' + l.translation } : l));
+  }
+  return body;
 }
 
 function decideControl(prev, clock) {
@@ -57,6 +82,12 @@ function createStageMediaAdapter(cfg, log) {
   let busy = false;
   let lastDriftCheck = 0;
   let seekTimers = [];
+  let publishTimer = null;
+  let publishAt = 0;
+  let publishing = false;
+  let generation = 0;
+  let lastLyrics = null;
+  let closed = false;
   let nextDiscoverAt = 0;
   let discoverWarnAt = 0;
 
@@ -81,7 +112,12 @@ function createStageMediaAdapter(cfg, log) {
     const r = await folia.stageFetch(d.baseUrl, d.token, pathname, opts, Number(c.requestTimeoutMs) || 2500);
     if (!r.ok) {
       lastError = r.error ? r.error : `HTTP ${r.status}`;
-      if (r.status === 401 || r.status === 403) conn = null;
+      if (!r.status || r.status === 401 || r.status === 403) {
+        conn = null;
+        sessionAt = 0;
+        lastLyrics = null;
+        scheduleSession(2500);
+      }
       return null;
     }
     lastError = null;
@@ -102,41 +138,81 @@ function createStageMediaAdapter(cfg, log) {
   }
 
   /** 会话加载是异步的：按当前浏览器时钟对齐一次进度，并让播放/暂停状态一致 */
-  async function alignPlayback() {
-    if (!set || !clock) return;
+  async function alignPlayback(id) {
+    if (!set || !clock || id !== generation || closed) return;
     await seekTo(clock.t);
+    if (!clock || id !== generation || closed) return;
     await control(clock.paused ? 'pause' : 'resume', 0);
   }
 
+  function cancelTimers() {
+    clearTimeout(publishTimer);
+    publishTimer = null;
+    for (const timer of seekTimers) clearTimeout(timer);
+    seekTimers = [];
+  }
+
+  function scheduleSession(delay) {
+    if (!enabled || closed || !set) return;
+    const due = Date.now() + delay;
+    if (publishTimer && publishAt <= due) return;
+    clearTimeout(publishTimer);
+    publishAt = due;
+    publishTimer = setTimeout(() => {
+      publishTimer = null;
+      void pushSession();
+    }, delay);
+    publishTimer.unref();
+  }
+
   async function pushSession() {
-    if (!set) return;
+    if (!set || closed) return;
+    if (publishing) return scheduleSession(150);
+    // 切回 Stage API 时 Folia 才重新创建连接文件。暂停中也可恢复。
+    if (!discover()) return scheduleSession(2500);
+    const id = generation;
     const body = buildSessionBody(set, clock || { t: 0, paused: true }, publicBase);
-    const json = await api('/stage/session', { method: 'POST', body: JSON.stringify(body) });
+    if (lastLyrics === body.lyricsText) return;
+    publishing = true;
+    let json;
+    try {
+      json = await api('/stage/session', { method: 'POST', body: JSON.stringify(body) });
+    } finally {
+      publishing = false;
+    }
+    if (id !== generation || closed) return;
     if (!json) {
       logger(`[stageMedia] 推送媒体会话失败：${lastError || 'unknown'}`);
       return;
     }
+    lastLyrics = body.lyricsText;
     sessionAt = Date.now();
     logger(`[stageMedia] 媒体会话已推送：${body.title} · ${Math.round(body.durationMs / 1000)} 秒`);
     for (const t of seekTimers) clearTimeout(t);
     seekTimers = [
-      setTimeout(() => void alignPlayback(), Number(c.seekAfterSessionMs) || 800),
-      setTimeout(() => void alignPlayback(), 2600),
+      setTimeout(() => void alignPlayback(id), 200),
+      setTimeout(() => void alignPlayback(id), Number(c.seekAfterSessionMs) || 800),
+      setTimeout(() => void alignPlayback(id), 2600),
     ];
   }
 
   async function syncDrift() {
-    if (!set || !clock || clock.paused || busy) return;
+    if (!set || !clock || !sessionAt || busy || publishing) return;
     const now = Date.now();
     if (now - lastDriftCheck < syncInterval) return;
     lastDriftCheck = now;
     busy = true;
     try {
+      const id = generation;
       const json = await api('/stage/player/time', { method: 'GET' });
+      if (!json || id !== generation || closed || !clock) return;
       const posMs = json && Number(json.positionMs);
       if (Number.isFinite(posMs)) {
         const drift = Math.abs(posMs / 1000 - clock.t);
         if (drift > driftThresholdMs / 1000) await seekTo(clock.t);
+        if (id !== generation || !clock || closed) return;
+        if (clock.paused && json.playerState === 'PLAYING') await control('pause');
+        if (!clock.paused && json.playerState === 'PAUSED') await control('resume');
       }
     } finally {
       busy = false;
@@ -146,7 +222,22 @@ function createStageMediaAdapter(cfg, log) {
   return {
     name: 'stageMedia',
     enabled,
+    refreshLyrics(view) {
+      if (!set || !view || closed) return;
+      set = view;
+      // 缓存命中会合并到首次推送。后续将连续翻译批次合并，避免逐句重建媒体。
+      if (!sessionAt) return scheduleSession(100);
+      const elapsed = Date.now() - sessionAt;
+      const complete = view.translationLines?.length === view.lines.length;
+      const firstTranslation = view.translationLines?.length && !lastLyrics?.startsWith('{');
+      const interval = firstTranslation || complete ? 1800 : 12000;
+      scheduleSession(Math.max(350, interval - elapsed));
+    },
     onSubtitle(s, snap) {
+      generation++;
+      cancelTimers();
+      lastLyrics = null;
+      sessionAt = 0;
       set = s;
       const c0 = snap || {};
       clock = {
@@ -156,7 +247,7 @@ function createStageMediaAdapter(cfg, log) {
       };
       prev = { t: clock.t, paused: clock.paused };
       lastDriftCheck = 0;
-      if (enabled) void pushSession();
+      scheduleSession(60);
     },
     onClock(snap) {
       if (!set || !snap) return;
@@ -168,18 +259,19 @@ function createStageMediaAdapter(cfg, log) {
       const { events, state } = decideControl(prev, next);
       prev = state;
       clock = next;
-      if (!enabled) return;
+      if (!enabled || !sessionAt || closed || publishing) return;
       for (const ev of events) void control(ev.action, ev.action === 'seek' ? ev.positionMs : 0);
       void syncDrift();
     },
     onEnd() {
+      generation++;
+      cancelTimers();
+      lastLyrics = null;
       set = null;
       clock = null;
       prev = { t: null, paused: null };
       sessionAt = 0;
       lastDriftCheck = 0;
-      for (const t of seekTimers) clearTimeout(t);
-      seekTimers = [];
       if (enabled) void api('/stage/state', { method: 'DELETE' });
     },
     status() {
@@ -195,8 +287,8 @@ function createStageMediaAdapter(cfg, log) {
       };
     },
     close() {
-      for (const t of seekTimers) clearTimeout(t);
-      seekTimers = [];
+      closed = true;
+      cancelTimers();
     },
   };
 }

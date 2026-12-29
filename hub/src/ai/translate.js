@@ -20,7 +20,7 @@ async function request(url, options, signal) {
   return response.json();
 }
 
-async function translate(parts, config, lang, signal) {
+async function requestParts(parts, config, lang, signal) {
   const to = language(config.target);
   const from = config.sourceLang === 'auto' ? language(lang) : language(config.sourceLang);
   if (!parts.length) return;
@@ -62,5 +62,45 @@ async function translate(parts, config, lang, signal) {
     }
     part.translation = translated.join(' ').replace(/[\r\n]+/g,' ');
   }
+}
+// One memo per track and language pair. Keep row boundaries and share in-flight requests.
+async function translate(parts, config, lang, signal, memo = new Map()) {
+  const fresh = [];
+  const waiting = [];
+  for (const part of parts) {
+    if (part.translation) continue;
+    let promise = memo.get(part.text);
+    if (!promise) {
+      promise = new Promise((resolve, reject) => fresh.push({part, resolve, reject}));
+      fresh.at(-1).promise = promise;
+      memo.set(part.text, promise);
+    }
+    waiting.push(promise.then(text => { part.translation = text; }));
+  }
+  const batch = config.translator === 'microsoft' ? fresh.length : 1;
+  let failed;
+  async function worker() {
+    while (fresh.length && !failed) {
+      const items = fresh.splice(0, batch);
+      try {
+        await requestParts(items.map(item => item.part), config, lang, signal);
+        for (const item of items) {
+          if (!item.part.translation) throw Error('缺少译文');
+          item.resolve(item.part.translation);
+        }
+      } catch (err) {
+        failed = err;
+        for (const item of items.concat(fresh.splice(0))) {
+          if (memo.get(item.part.text) === item.promise) memo.delete(item.part.text);
+          item.reject(err);
+        }
+      }
+    }
+  }
+  // Two scheduler slots, each with at most two independent MyMemory requests.
+  const completed = Promise.allSettled(waiting);
+  await Promise.all([worker(), worker()]);
+  const rejected = (await completed).find(r => r.status === 'rejected');
+  if (rejected) throw rejected.reason;
 }
 module.exports = { translate, language };

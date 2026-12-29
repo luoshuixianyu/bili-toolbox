@@ -6,13 +6,14 @@ const { render } = require('./document');
 const { translate, language } = require('./translate');
 const { complete, validate, prompts, assist } = require('./provider');
 const defaults = { enabled: false, url: 'http://127.0.0.1:11434/v1', model: '', target: '简体中文',
-  correct: false, segment: false, translate: false, glossary: '', ...prompts, key: '', translator: 'mymemory', sourceLang: 'auto', region: '', msKey: '' };
+  correct: false, correctionMode: 'daily', segment: false, translate: false, glossary: '', ...prompts, key: '', translator: 'mymemory', sourceLang: 'auto', region: '', msKey: '' };
 
 function settings(input, previous) {
   const next = { ...defaults };
   for (const k of Object.keys(next)) {
     if (typeof input[k] === typeof next[k]) next[k] = input[k];
   }
+  if (!['daily','lyrics'].includes(next.correctionMode)) throw Error('请选择校正模式');
   next.msKey = next.msKey || (input.clearMsKey ? '' : previous.msKey);
   if (!['mymemory','microsoft'].includes(next.translator)) throw Error('请选择翻译服务');
   if (next.translate && (!language(next.target) || (next.sourceLang !== 'auto' && !language(next.sourceLang)))) throw Error('请使用有效的语言代码，例如 en 或 zh-CN');
@@ -68,6 +69,12 @@ function createPipeline(dir, notify) {
     j.timer = setTimeout(() => pump(j), delay);
   }
   function apply(j) {
+    j.metrics.changed = 0;
+    if (config.enabled && config.correct) {
+      for (const [id, row] of j.results) {
+        if (row.parts.map(p => p.text).join('') !== j.set.lines[id].text) j.metrics.changed++;
+      }
+    }
     j.view = render(j.set, j.results, config);
     revision++;
     notify(j.view);
@@ -79,7 +86,7 @@ function createPipeline(dir, notify) {
     while (j.pending.size < 2) {
       const rows = [];
       let chars = 0;
-      for (let n = 0; n < lines.length && rows.length < (config.translate && config.translator === "mymemory" ? (j.first ? 1 : 3) : j.first ? 3 : j.limit); n++) {
+      for (let n = 0; n < lines.length && rows.length < (config.translate && config.translator === "mymemory" ? (j.first ? 1 : Math.min(6, j.limit)) : j.first ? 3 : j.limit); n++) {
         const id = (j.index + n) % lines.length;
         if (j.results.has(id) || j.failed.has(id) || j.reserved.has(id)) continue;
         const text = lines[id].text;
@@ -129,13 +136,15 @@ function createPipeline(dir, notify) {
         valid = await complete({ ...config, translate: false }, missingEdits, context, ctrl.signal);
         if (job !== j || ctrl.cancelled) return;
         for (const [id, row] of valid) j.edits.set(id, row);
+        // Save edits even if the independent translation service subsequently fails.
+        if (valid.size && j.editPath) persist(j, j.editPath, j.edits, true);
       }
       for (const row of rows) {
         if (!config.enabled && !j.edits.has(row.id)) j.edits.set(row.id, { parts: [{text: row.text}] });
         if (j.edits.has(row.id)) valid.set(row.id, j.edits.get(row.id));
       }
       if (config.translate && valid.size) {
-        await translate([...valid.values()].flatMap(row => row.parts), config, j.set.lang, ctrl.signal);
+        await translate([...valid.values()].flatMap(row => row.parts), config, j.set.lang, ctrl.signal, j.translations);
         for (const [id, row] of valid) if (row.parts.some(p => !p.translation)) valid.delete(id);
       }
       if (job !== j || ctrl.cancelled) return;
@@ -157,14 +166,7 @@ function createPipeline(dir, notify) {
       for (const [id, value] of valid) j.results.set(id, value);
       if (!j.metrics.firstMs) j.metrics.firstMs = Date.now() - j.started;
       apply(j);
-      if (cache) {
-        const data = JSON.stringify([...j.results]);
-        j.writes = j.writes.then(async () => {
-          if (job !== j) return;
-          await fs.promises.mkdir(cache, { recursive: true });
-          if (job === j) await fs.promises.writeFile(j.path, data, { mode: 0o600 });
-        }).catch(() => { if (job === j) lastError = '无法写入缓存'; });
-      }
+      if (cache && config.translate) persist(j, j.path, j.results, false);
     } catch (err) {
       if (job !== j || ctrl.cancelled) return;
       if ((err.status && err.status < 500 && ![408,429].includes(err.status)) ||
@@ -180,19 +182,57 @@ function createPipeline(dir, notify) {
       if (j.running && job === j) schedule(j, 0);
     }
   }
+  function persist(j, file, rows, editsOnly) {
+    if (!file || j.queued.has(file)) return;
+    j.queued.add(file);
+    j.writes = j.writes.then(async () => {
+      j.queued.delete(file);
+      if (job !== j) return;
+      await fs.promises.mkdir(cache, { recursive: true });
+      if (job !== j) return;
+      const data = JSON.stringify([...rows], editsOnly ? (k,v) => k === 'translation' ? undefined : v : undefined);
+      const tmp = file + '.' + j.started + '.tmp';
+      await fs.promises.writeFile(tmp, data, { mode: 0o600 });
+      if (job === j) await fs.promises.rename(tmp, file);
+      else await fs.promises.unlink(tmp);
+    }).catch(() => { if (job === j) lastError = '无法写入缓存'; });
+  }
   async function load(j) {
-    if (cache) {
+    async function restore(file, output, options) {
+      if (!file) return;
       try {
-        const saved = JSON.parse(await fs.promises.readFile(j.path, 'utf8'));
+        const saved = JSON.parse(await fs.promises.readFile(file, 'utf8'));
         if (job !== j) return;
         for (const [id, row] of saved) {
-          const result = j.set.lines[id] && validate(row, j.set.lines[id].text, config);
-          if (result) j.results.set(id, result);
+          if (!Number.isInteger(id) || !j.set.lines[id]) continue;
+          const result = validate(row, j.set.lines[id].text, options);
+          if (result) output.set(id, result);
         }
-        j.metrics.cached = j.results.size;
-        if (j.results.size) apply(j);
-      } catch { /* 无缓存，正常处理 */ }
+      } catch { /* Cache miss or invalid file. */ }
     }
+    await Promise.all([restore(j.path, j.results, config),
+      restore(j.editPath, j.edits, { ...config, translate:false })]);
+    if (job !== j) return;
+    j.metrics.cached = j.results.size;
+    for (const id of j.edits.keys()) if (!j.results.has(id)) j.metrics.editHits++;
+    if (j.editPath && j.results.size) {
+      // Populate the edit layer from older combined cache files, without their translations.
+      let migrated = false;
+      for (const [id, row] of j.results) {
+        if (j.edits.has(id)) continue;
+        j.edits.set(id, { parts: row.parts.map(({ text }) => ({ text })) });
+        migrated = true;
+      }
+      if (migrated) persist(j, j.editPath, j.edits, true);
+    }
+    if (!config.translate) {
+      for (const [id, row] of j.edits) j.results.set(id, row);
+    } else {
+      for (const row of j.results.values()) {
+        for (const part of row.parts) j.translations.set(part.text, Promise.resolve(part.translation));
+      }
+    }
+    if (j.results.size) apply(j);
     schedule(j, 0);
   }
   function follow(id, set, clock) {
@@ -203,11 +243,21 @@ function createPipeline(dir, notify) {
     if (job?.set !== set || job.id !== id) {
       stop();
       const { key, msKey, summaryPrompt, questionPrompt, ...options } = config;
-      const digest = hash([2, options, set.source, set.id, set.cid, set.lang, set.lines]);
+      // Preserve v2 keys for existing daily results. Inactive prompts cannot affect the output.
+      if (!config.enabled || !config.correct || config.correctionMode === 'daily') {
+        delete options.correctionMode;
+        delete options.lyricsPrompt;
+      } else delete options.correctPrompt;
+      const track = [set.source, set.id, set.cid, set.lang, set.lines];
+      const digest = hash([2, options, ...track]);
+      const { translate, translator, sourceLang, target, region, ...editOptions } = options;
+      const editPath = cache && config.enabled &&
+        path.join(cache, hash(['edits', editOptions, ...track]) + '.json');
       job = { id, set, view: set, results: new Map(), edits: new Map(), failed: new Set(), index: 0, running: true,
         pending: new Map(), reserved: new Set(), attempts: new Map(), cooldown: 0, errors: 0,
         started: Date.now(), limit: 10, budget: 200,
-        metrics: { requests: 0, peak: 0, retries: 0, cached: 0, reasoningTokens: 0, usageReports: 0 },
+        editPath, queued: new Set(), translations: new Map(),
+        metrics: { changed: 0, editHits: 0, requests: 0, peak: 0, retries: 0, cached: 0, reasoningTokens: 0, usageReports: 0 },
         first: true, writes: Promise.resolve(), path: cache && path.join(cache, digest + '.json') };
       void load(job);
     }
@@ -221,6 +271,7 @@ function createPipeline(dir, notify) {
     const index = Math.max(0, lo - 1);
     if (Math.abs(index - j.index) > 5 && j.pending.size && !j.results.has(index) && !j.reserved.has(index)) {
       j.first = true;
+      j.translations.clear();
       for (const ctrl of j.pending.keys()) { ctrl.cancelled = true; ctrl.abort(); }
     }
     j.index = index;
@@ -229,7 +280,7 @@ function createPipeline(dir, notify) {
   function configure(input, version, quick = false) {
     if (version !== configVersion) throw Error('设置已在其他窗口更新，请重新读取后再保存');
     if (quick) {
-      const allowed = ['enabled','correct','segment','translate','target'];
+      const allowed = ['enabled','correct','segment','translate','target','correctionMode'];
       const keys = Object.keys(input);
       if (!keys.length || keys.some(k => !allowed.includes(k) || typeof input[k] !== typeof defaults[k])) {
         throw Error('快捷设置项无效');
