@@ -33,3 +33,4 @@ hub/BiliHubTray.next.exe
 hub/**/settings.json
 hub/**/cache/
 BiliHubTray/
+/release-output/
